@@ -1891,11 +1891,21 @@ async function boot() {
     applyContent(baseContent);
   }
 
+  // 제목에 쓰는 웹폰트가 이미 준비돼 있으면(캐시에 있을 때 등) 종이를 두 번 만들 필요가 없음
+  const titleFontsReady = () => {
+    try {
+      return !document.fonts || !document.fonts.check ||
+        (document.fonts.check(`700 20px ${FONT}`, CONTENT.title || 'A') && document.fonts.check(`500 20px ${FONT}`, CONTENT.subtitle || 'A'));
+    } catch (e) { return false; }
+  };
+  const fontsAtFirstBuild = titleFontsReady();
   buildPaper(); render();
   // 첫 구멍을 뚫기 전에 워커를 미리 띄워 둠 (워커 시작 시간이 첫 구멍의 계산 시간에 더해지지 않게)
   (window.requestIdleCallback || setTimeout)(() => reliefWorker());
-  const fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
-  Promise.race([fontsReady, new Promise(r => setTimeout(r, 1500))]).then(() => { buildPaper(); render(); });
+  if (!fontsAtFirstBuild) {
+    const fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+    Promise.race([fontsReady, new Promise(r => setTimeout(r, 1500))]).then(() => { buildPaper(); render(); });
+  }
 
   if (q.has('edit')) loadEditor().then(ed => ed && ed.open());   // 예전 주소(?edit) 호환. 평소에는 Shift+E
 }
