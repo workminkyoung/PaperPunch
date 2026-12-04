@@ -1,0 +1,1850 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Paper Tear — 찢어서 확인하기</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  :root{
+    --paper:#e7e8ea;      /* 찢어지는 종이 색 */
+    --under-bg:#f6f5f2;   /* 종이 뒤 바탕색 */
+    --ink:#161616;        /* 뒤 텍스트 색 */
+    --ink-sub:#6d6d6d;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;overflow:hidden;background:#cfd0d2}
+  body{
+    font-family:"Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  #stage{position:fixed;inset:0;will-change:transform}
+  #under{position:absolute;inset:0;background-color:var(--under-bg);overflow:hidden}
+  /* 바탕 표면의 요철과 조명: 구멍 속 콘텐츠(문구·이미지) 위에 겹쳐서 같은 재질로 보이게 */
+  #under .under-fx{position:absolute;inset:0;pointer-events:none}
+  #underTooth{mix-blend-mode:overlay;opacity:.1;background-repeat:repeat}
+  #underLight{mix-blend-mode:multiply;
+    background:radial-gradient(120% 95% at 28% 12%,rgba(255,255,255,0) 0,rgba(60,50,40,.10) 60%,rgba(40,30,20,.22) 100%)}
+  #paper{position:absolute;inset:0;width:100%;height:100%;display:block;
+    touch-action:manipulation;cursor:crosshair;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #flicker{position:absolute;inset:0;pointer-events:none;background:#000;opacity:0}
+
+  /* 찢어진 구멍 뒤에 나타나는 콘텐츠 (구멍 모양대로 clip-path 처리) */
+  .reveal{
+    position:absolute;transform:translate(-50%,-50%);
+    display:flex;align-items:center;justify-content:center;
+    text-align:center;color:var(--ink);pointer-events:none;
+  }
+  .reveal .r-body{
+    position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  }
+  .reveal .r-cover{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .reveal .r-fit{display:block;object-fit:contain}
+  .reveal .r-main{
+    font-size:var(--fs);font-weight:700;line-height:1.12;letter-spacing:-0.025em;
+    word-break:keep-all;white-space:pre-line;
+  }
+  .reveal .r-sub{
+    margin-top:.55em;font-size:max(10px,calc(var(--fs) * .4));font-weight:500;
+    color:var(--ink-sub);letter-spacing:-0.01em;word-break:keep-all;white-space:pre-line;
+  }
+  .reveal .r-fit + .r-main,.reveal .r-fit + .r-sub{margin-top:calc(var(--fs) * .45)}
+  /* 이미지 위에 문구를 겹칠 때 */
+  .reveal .r-scrim{position:absolute;inset:0;
+    background:radial-gradient(circle,rgba(0,0,0,.5) 0,rgba(0,0,0,.3) 38%,rgba(0,0,0,0) 72%)}
+  .reveal.on-image{color:#fff}
+  .reveal.on-image .r-sub{color:rgba(255,255,255,.86)}
+  .reveal.on-image .r-main,.reveal.on-image .r-sub{text-shadow:0 1px 3px rgba(0,0,0,.45)}
+  /* 음각: 글자 모양으로 눌린 표면. 색은 잉크 색을 옅게 섞고, 안쪽 그림자·하이라이트는 SVG 필터로 */
+  #under[data-text="deboss"] .reveal:not(.on-image) .r-main{
+    color:rgba(0,0,0,.3);color:color-mix(in srgb,var(--ink) 38%,transparent)}
+  #under[data-text="deboss"] .reveal:not(.on-image) .r-sub{
+    color:rgba(0,0,0,.3);color:color-mix(in srgb,var(--ink-sub) 50%,transparent)}
+
+  .ui{position:fixed;right:16px;bottom:16px;display:flex;gap:8px;z-index:10}
+  .ui button{
+    appearance:none;border:0;font:inherit;font-size:13px;font-weight:600;color:#222;
+    padding:9px 14px;border-radius:999px;cursor:pointer;
+    background:rgba(255,255,255,.78);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+    box-shadow:0 1px 2px rgba(0,0,0,.08),0 4px 14px rgba(0,0,0,.08);
+  }
+  .ui button:hover{background:#fff}
+  .ui button[aria-pressed="false"]{color:#888}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="under" data-text="deboss">
+    <div class="under-fx" id="underTooth"></div>
+    <div class="under-fx" id="underLight"></div>
+  </div>
+  <canvas id="paper" aria-label="클릭하면 종이가 찢어집니다"></canvas>
+  <div id="flicker"></div>
+</div>
+<div class="ui">
+  <button id="btnSound" aria-pressed="true">소리 켜짐</button>
+  <button id="btnReset">↺ 다시 붙이기</button>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* =========================================================
+   동작 설정 — 구멍 크기와 소리
+   문구·이미지 같은 콘텐츠는 content/<세트 이름>.js 에서 관리합니다.
+   (paper-punch.html?set=<세트 이름>)
+
+   화면에서 Shift+E 를 누르면 설정 창이 열립니다 (한글 입력 상태에서도 동작).
+   설정 창에서 바꾼 값은 이 브라우저(IndexedDB)에 저장되어, 페이지를 다시 열어도 그대로 적용됩니다.
+   아래 값은 설정 창의 '기본값' 버튼을 눌렀을 때 돌아가는 값입니다.
+   ========================================================= */
+const CONFIG = {
+  holeScale: 0.17,   // 화면 짧은 변 대비 구멍 반지름
+  minHole: 74,       // 최소 반지름 (px)
+  maxHole: 165,      // 최대 반지름 (px)
+  sound: true,       // 처음 열었을 때 소리 켜기
+};
+const CONFIG_DEFAULTS = Object.freeze({ ...CONFIG });
+const CONFIG_LIMITS = { holeScale: [0.05, 0.4], minHole: [20, 400], maxHole: [20, 600] };
+
+/* content 폴더의 파일을 하나도 불러오지 못했을 때 쓰는 기본 콘텐츠 */
+const FALLBACK_CONTENT = {
+  title: '어디든 찢어보세요',
+  subtitle: 'Click anywhere to tear the paper',
+  order: 'sequence',
+  items: [
+    { text: '안녕!',            sub: 'Hello there' },
+    { text: '오늘도\n수고했어요', sub: 'You did great today' },
+    { text: 'Surprise',         sub: '깜짝 메시지' },
+    { text: '비밀\n발견!',       sub: 'You found a secret' },
+    { text: '행운을\n빌어요',     sub: 'Good luck' },
+    { text: '한 번 더?',         sub: 'Tear another one' },
+  ],
+};
+
+/* 스톱모션 프레임 (12fps ≈ 83ms)
+   s: 구멍 크기 비율, f: 플랩 접힘 비율, t: 이 프레임을 유지하는 시간(ms)
+   (실제로 넘어가는 시각은 모든 구멍이 함께 쓰는 12fps 박자에 맞춰짐 → scheduleStep) */
+const FRAMES = [
+  { s: 0,    f: 0,    t: 110, dent: true },  // 눌림
+  { s: 0.30, f: 0.04, t: 83 },               // 균열
+  { s: 0.52, f: 0.16, t: 83 },
+  { s: 0.72, f: 0.34, t: 83 },
+  { s: 0.87, f: 0.56, t: 83 },
+  { s: 0.96, f: 0.78, t: 83 },
+  { s: 1.00, f: 0.95, t: 83 },
+  { s: 1.00, f: 1.06, t: 100 },              // 살짝 넘어갔다가
+  { s: 1.00, f: 0.98, t: 120 },              // 되돌아오고
+  { s: 1.00, f: 1.00, t: 0 },                // 정지
+];
+const CLOSE_STEP = 55; // 다시 붙일 때 프레임 간격(ms)
+
+/* ========================================================= */
+const TAU = Math.PI * 2;
+// 플랩은 접히는 방향으로 여러 띠로 나눠 그림. 각도가 많이 변하는 굽힘·말림 부분일수록 촘촘하게 나눔
+const STRIP_DPHI = 0.2;    // 띠 하나가 담당하는 최대 각도 변화(rad)
+const STRIP_MAX = 0.1;     // 띠 하나의 최대 길이 (플랩 길이 대비)
+const ROLL_START = 0.35;   // 접힘 진행도(f)가 이 값을 넘은 뒤부터 끝부분이 말리기 시작
+const FONT = '"Pretendard",-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif';
+const LIGHT = (() => { const v = [-0.42, -0.62, 1]; const l = Math.hypot(...v); return v.map(x => x / l); })();
+// 주변광을 낮추고 확산광을 키워 명암 폭을 넓히고, 빛을 향한 면에는 옅은 광택(하이라이트)을 더함.
+// 종이는 빛이 조금 스며들고 주변에서 반사광도 받으므로, 명암 경계를 WRAP만큼 감싸서 부드럽게 넘어가게 함
+// (그대로 두면 말린 부분의 밝은 면과 어두운 면이 급하게 바뀌어 금속 포일처럼 보임)
+const AMB = 0.42, DIF = 0.68, WRAP = 0.35, SPEC = 0.06, GLOSS = 8;
+const HALF = (() => { const v = [LIGHT[0], LIGHT[1], LIGHT[2] + 1]; const l = Math.hypot(...v); return v.map(x => x / l); })();
+const lum = (nx, ny, nz) => AMB + DIF * Math.max(0, (nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2] + WRAP) / (1 + WRAP))
+  + SPEC * Math.pow(Math.max(0, nx * HALF[0] + ny * HALF[1] + nz * HALF[2]), GLOSS);
+const FLAT = lum(0, 0, 1);   // 평평한 종이의 밝기 (명암 1.0 기준)
+const SH = { x: -LIGHT[0] / LIGHT[2] * 0.62, y: -LIGHT[1] / LIGHT[2] * 0.62 }; // 높이 1당 그림자 이동량
+const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const stage   = document.getElementById('stage');
+const under   = document.getElementById('under');
+const underFx = document.getElementById('underTooth');   // 구멍 콘텐츠는 이 요소 앞에 넣음
+const cv      = document.getElementById('paper');
+const ctx     = cv.getContext('2d');
+const flicker = document.getElementById('flicker');
+
+let W = 0, H = 0, DPR = 1, paper = null;
+const holes = [];
+const transients = [];
+
+const rnd = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ---------------- 콘텐츠 (문구·이미지) ----------------
+   content/<세트>.js 파일이 window.PAPER_CONTENT 에 값을 넣어 두면 시작할 때 읽어 옵니다.
+   항목 형식: { text, sub, image, alt, fit: 'cover'|'contain', bg } */
+const ORDERS = ['sequence', 'shuffle', 'random'];
+const TEXT_STYLES = ['deboss', 'print'];   // 음각 | 인쇄
+const THEME_VARS = { paper: '--paper', bg: '--under-bg', ink: '--ink', inkSub: '--ink-sub' };
+const THEME_DEFAULTS = (() => {
+  const cs = getComputedStyle(document.documentElement), o = {};
+  for (const k in THEME_VARS) o[k] = cs.getPropertyValue(THEME_VARS[k]).trim();
+  return o;
+})();
+const SET_NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
+
+const str = v => (typeof v === 'string' ? v : v == null ? '' : String(v));
+const brToNl = s => s.replace(/<br\s*\/?>/gi, '\n');   // 예전 형식(<br>) 호환
+let uidSeq = 0;
+const uid = () => 'i' + Date.now().toString(36) + (uidSeq++).toString(36);
+const cssColor = v => { v = str(v).trim(); return v && window.CSS && CSS.supports('color', v) ? v : ''; };
+
+function normalizeItem(it, keepEmpty) {
+  if (typeof it === 'string') it = { text: it };
+  if (!it || typeof it !== 'object') return null;
+  const o = {
+    id: /^[\w-]{1,40}$/.test(str(it.id)) ? it.id : uid(),
+    text: brToNl(str(it.text)),
+    sub: brToNl(str(it.sub)),
+    image: str(it.image).trim(),
+    alt: str(it.alt),
+    fit: it.fit === 'contain' ? 'contain' : 'cover',
+    bg: cssColor(it.bg),
+  };
+  return keepEmpty || o.text.trim() || o.sub.trim() || o.image ? o : null;
+}
+function normalizeContent(raw, keepEmpty) {
+  const c = raw && typeof raw === 'object' ? raw : {};
+  const t = c.theme && typeof c.theme === 'object' ? c.theme : {};
+  const list = Array.isArray(c.items) ? c.items : Array.isArray(c.messages) ? c.messages : [];
+  return {
+    title: str(c.title),
+    subtitle: str(c.subtitle),
+    order: ORDERS.includes(c.order) ? c.order : 'sequence',
+    theme: {
+      paper: cssColor(t.paper), bg: cssColor(t.bg), ink: cssColor(t.ink), inkSub: cssColor(t.inkSub),
+      text: TEXT_STYLES.includes(t.text) ? t.text : '',
+    },
+    items: list.map(it => normalizeItem(it, keepEmpty)).filter(Boolean),
+  };
+}
+
+let setName = 'default';
+let setSource = '내장 기본값';
+let baseContent = normalizeContent(FALLBACK_CONTENT, true);  // content 파일에 저장된 원본
+let CONTENT = normalizeContent(baseContent);                 // 지금 보여 주는 콘텐츠 (빈 항목 제외)
+let orderSig = '';
+const pick = { seq: 0, deck: [], pos: 0, last: null };
+
+/* 이미지는 미리 불러와서 구멍이 열리는 순간 바로 보이게 합니다 */
+const IMAGES = new Map();   // src → { state: 'loading' | 'ok' | 'error', img }
+function preloadImage(src) {
+  if (!src || IMAGES.has(src)) return;
+  const img = new Image(), rec = { state: 'loading', img };
+  IMAGES.set(src, rec);
+  img.decoding = 'async';
+  img.onload = () => { rec.state = 'ok'; if (img.decode) img.decode().catch(() => {}); };
+  img.onerror = () => { rec.state = 'error'; console.warn('[PaperPunch] 이미지를 불러오지 못했습니다:', src.slice(0, 120)); };
+  img.src = src;
+}
+
+function restartOrder() { pick.seq = 0; pick.deck = []; pick.pos = 0; }
+function pickItem() {
+  const items = CONTENT.items, n = items.length;
+  if (!n) return null;
+  let i;
+  if (CONTENT.order === 'random') {
+    i = Math.floor(Math.random() * n);
+    if (n > 1 && items[i].id === pick.last) i = (i + 1 + Math.floor(Math.random() * (n - 1))) % n;
+  } else if (CONTENT.order === 'shuffle') {
+    if (pick.pos >= pick.deck.length) {          // 한 바퀴를 다 돌면 다시 섞기
+      const d = [...Array(n).keys()];
+      for (let k = n - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [d[k], d[j]] = [d[j], d[k]]; }
+      if (n > 1 && items[d[0]].id === pick.last) [d[0], d[1]] = [d[1], d[0]];
+      pick.deck = d; pick.pos = 0;
+    }
+    i = pick.deck[pick.pos++];
+  } else {
+    i = pick.seq++ % n;
+  }
+  pick.last = items[i].id;
+  return items[i];
+}
+
+function applyContent(raw) {
+  const prev = CONTENT;
+  CONTENT = normalizeContent(raw);
+  const root = document.documentElement.style;
+  for (const k in THEME_VARS) {
+    if (CONTENT.theme[k]) root.setProperty(THEME_VARS[k], CONTENT.theme[k]);
+    else root.removeProperty(THEME_VARS[k]);
+  }
+  under.dataset.text = textStyle();
+  for (const it of CONTENT.items) preloadImage(it.image);
+  const sig = CONTENT.order + '|' + CONTENT.items.map(it => it.id).join(',');
+  if (sig !== orderSig) { orderSig = sig; restartOrder(); }
+  if (paper && (prev.title !== CONTENT.title || prev.subtitle !== CONTENT.subtitle ||
+                prev.theme.paper !== CONTENT.theme.paper || prev.theme.text !== CONTENT.theme.text)) {
+    buildPaper(); render();
+  }
+  refreshReveals();
+}
+const textStyle = () => CONTENT.theme.text || 'deboss';
+const revealKey = it => JSON.stringify(it) + '|' + textStyle();
+
+/* ---------------- 음각 필터 (구멍 속 문구용 SVG 필터) ----------------
+   빛이 왼쪽 위에서 오므로, 눌린 글자의 왼쪽 위 안쪽 벽은 그늘지고 오른쪽 아래 벽은 밝습니다. */
+const FX_DEFS = (() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', '0'); svg.setAttribute('height', '0'); svg.setAttribute('aria-hidden', 'true');
+  svg.style.position = 'absolute';
+  const defs = document.createElementNS(NS, 'defs');
+  svg.appendChild(defs); document.body.appendChild(svg);
+  return defs;
+})();
+const debossIds = new Set();
+function debossFilter(depth) {
+  const d = Math.round(clamp(depth, 0.5, 2.6) * 10) / 10;
+  const id = 'pp-deboss-' + String(d).replace('.', '_');
+  if (!debossIds.has(id)) {
+    debossIds.add(id);
+    const f = n => +(d * n).toFixed(2);
+    FX_DEFS.insertAdjacentHTML('beforeend', `
+      <filter id="${id}" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
+        <feOffset in="SourceAlpha" dx="${f(0.8)}" dy="${f(1.15)}" result="o1"/>
+        <feGaussianBlur in="o1" stdDeviation="${f(0.45)}" result="b1"/>
+        <feComposite in="SourceAlpha" in2="b1" operator="out" result="r1"/>
+        <feFlood flood-color="#000" flood-opacity="0.82"/>
+        <feComposite in2="r1" operator="in" result="wallShade"/>
+        <feOffset in="SourceAlpha" dx="${f(-0.6)}" dy="${f(-0.85)}" result="o2"/>
+        <feGaussianBlur in="o2" stdDeviation="${f(0.4)}" result="b2"/>
+        <feComposite in="SourceAlpha" in2="b2" operator="out" result="r2"/>
+        <feFlood flood-color="#fff" flood-opacity="0.8"/>
+        <feComposite in2="r2" operator="in" result="wallLight"/>
+        <feGaussianBlur in="o1" stdDeviation="${f(0.75)}" result="b3"/>
+        <feComposite in="b3" in2="SourceAlpha" operator="out" result="r3"/>
+        <feFlood flood-color="#fff" flood-opacity="0.7"/>
+        <feComposite in2="r3" operator="in" result="lipLight"/>
+        <feGaussianBlur in="o2" stdDeviation="${f(0.75)}" result="b4"/>
+        <feComposite in="b4" in2="SourceAlpha" operator="out" result="r4"/>
+        <feFlood flood-color="#000" flood-opacity="0.2"/>
+        <feComposite in2="r4" operator="in" result="lipShade"/>
+        <feMerge>
+          <feMergeNode in="lipShade"/><feMergeNode in="lipLight"/>
+          <feMergeNode in="SourceGraphic"/><feMergeNode in="wallShade"/><feMergeNode in="wallLight"/>
+        </feMerge>
+      </filter>`);
+  }
+  return `url(#${id})`;
+}
+
+/* 구멍 하나에 들어갈 요소를 만듭니다.
+   구멍을 모두 덮는 정사각형을 만들고, 구멍 모양보다 조금 크게 잘라서 이웃한 구멍에 비치지 않게 합니다. */
+function createReveal(item, h) {
+  const el = document.createElement('div');
+  el.className = 'reveal';
+  let outr = 0;
+  for (const p of h.boundary) outr = Math.max(outr, Math.hypot(p.x, p.y));
+  const S = Math.ceil(outr * 2.08 + 12), c = S / 2;
+  el.style.left = h.cx + 'px'; el.style.top = h.cy + 'px';
+  el.style.width = el.style.height = S + 'px';
+  el.style.clipPath = 'polygon(' + h.boundary.map(p => {
+    const r = Math.hypot(p.x, p.y) || 1, k = (r * 1.04 + 5) / r;
+    return `${(c + p.x * k).toFixed(1)}px ${(c + p.y * k).toFixed(1)}px`;
+  }).join(',') + ')';
+  if (!item) return el;
+  if (item.bg) el.style.background = item.bg;
+
+  const rec = item.image ? IMAGES.get(item.image) : null;
+  const useImg = !!item.image && !(rec && rec.state === 'error');
+  const text = item.text.trim() ? item.text : (item.image && !useImg ? item.alt : '');  // 이미지 실패 시 alt 표시
+  const hasText = !!(text.trim() || item.sub.trim());
+  const body = document.createElement('div');
+  body.className = 'r-body';
+  body.style.width = (h.inr * 1.75) + 'px';
+  let fs = clamp(h.inr * 0.3, 14, 42);
+
+  if (useImg) {
+    const img = document.createElement('img');
+    img.alt = item.alt; img.draggable = false; img.decoding = 'async';
+    img.addEventListener('error', () => {
+      const r = IMAGES.get(item.image);
+      if (r) r.state = 'error'; else IMAGES.set(item.image, { state: 'error' });
+      if (h.el === el) { const n = createReveal(item, h); el.replaceWith(n); h.el = n; }
+    }, { once: true });
+    img.src = item.image;
+    if (item.fit === 'cover') {
+      img.className = 'r-cover';
+      el.appendChild(img);
+      if (hasText) {
+        el.classList.add('on-image');
+        const s = document.createElement('div'); s.className = 'r-scrim'; el.appendChild(s);
+        fs = clamp(h.inr * 0.27, 13, 36);
+      }
+    } else {
+      img.className = 'r-fit';
+      if (hasText) {
+        img.style.maxWidth = (h.inr * 1.3) + 'px'; img.style.maxHeight = (h.inr * 0.8) + 'px';
+        fs = clamp(h.inr * 0.2, 11, 26);
+      } else {
+        img.style.width = img.style.height = (h.inr * 1.45) + 'px';
+      }
+      body.appendChild(img);
+    }
+  }
+  const deboss = textStyle() === 'deboss' && !el.classList.contains('on-image');
+  if (text.trim()) {
+    const m = document.createElement('div'); m.className = 'r-main'; m.textContent = text; body.appendChild(m);
+    if (deboss) m.style.filter = debossFilter(fs * 0.07);
+  }
+  if (item.sub.trim()) {
+    const s = document.createElement('div'); s.className = 'r-sub'; s.textContent = item.sub; body.appendChild(s);
+    if (deboss) s.style.filter = debossFilter(Math.max(10, fs * 0.4) * 0.075);
+  }
+  el.style.setProperty('--fs', fs + 'px');
+  el.appendChild(body);
+  return el;
+}
+
+/* 편집기에서 내용을 고치면 이미 열려 있는 구멍에도 바로 반영 */
+function refreshReveals() {
+  for (const h of holes) {
+    if (h.mode === 'close' || !h.itemId) continue;
+    const it = CONTENT.items.find(x => x.id === h.itemId);
+    if (!it) continue;
+    const key = revealKey(it);
+    if (key === h.itemKey) continue;
+    const n = createReveal(it, h);
+    h.el.replaceWith(n); h.el = n; h.itemKey = key;
+  }
+}
+
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => { s.remove(); resolve(); };
+    s.onerror = () => { s.remove(); reject(new Error('failed to load ' + src)); };
+    document.head.appendChild(s);
+  });
+}
+/* ---------------- 저장소 (IndexedDB) ----------------
+   설정 창에서 바꾼 값을 보관합니다.
+   'set:<세트 이름>' → 콘텐츠 초안, 'config' → 동작 설정 (기본값과 다른 값만) */
+const store = (() => {
+  let dbp = null;
+  function db() {
+    if (!dbp) dbp = new Promise((resolve, reject) => {
+      const r = indexedDB.open('paper-punch', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('drafts');
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    return dbp;
+  }
+  function run(mode, fn) {
+    return db().then(d => new Promise((resolve, reject) => {
+      const tx = d.transaction('drafts', mode);
+      const req = fn(tx.objectStore('drafts'));
+      tx.oncomplete = () => resolve(req.result);
+      tx.onerror = tx.onabort = () => reject(tx.error);
+    }));
+  }
+  return {
+    get: k => run('readonly', s => s.get(k)),
+    put: (k, v) => run('readwrite', s => s.put(v, k)),
+    del: k => run('readwrite', s => s.delete(k)),
+  };
+})();
+
+async function loadSet(name) {
+  window.PAPER_CONTENT = undefined;
+  // ?v= 를 붙여 브라우저 캐시에 남은 예전 파일 대신 항상 최신 파일을 읽음
+  try { await loadScript(`content/${encodeURIComponent(name)}.js?v=${Date.now()}`); } catch (e) { return null; }
+  const c = window.PAPER_CONTENT;
+  window.PAPER_CONTENT = undefined;
+  return c && typeof c === 'object' ? c : null;
+}
+
+/* ---------------- 종이 표면 ---------------- */
+// 종이 색(테마의 paper)과, 찢긴 단면에 드러나는 섬유 색
+let PAPER_RGB = [231, 232, 234], CORE_RGB = [250, 249, 246];
+let toothPat = null;   // 플랩 뒷면에 입히는 요철 패턴
+const colorProbe = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 1;
+  return c.getContext('2d', { willReadFrequently: true });
+})();
+function parseColor(v, fallback) {
+  if (!v) return fallback;
+  colorProbe.clearRect(0, 0, 1, 1);
+  colorProbe.fillStyle = '#000'; colorProbe.fillStyle = v;
+  colorProbe.fillRect(0, 0, 1, 1);
+  const d = colorProbe.getImageData(0, 0, 1, 1).data;
+  return [d[0], d[1], d[2]];
+}
+const mixRGB = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+
+// 왼쪽 위에서 비추는 조명: [밝기 배율, 스폿 세기]
+function lightAt(x, y) {
+  const M = Math.max(W, H);
+  const dx = (x - W * 0.38) / M, dy = (y - H * 0.18) / M;
+  const spot = Math.exp(-(dx * dx + dy * dy) / (2 * 0.42 * 0.42));
+  return [(205 + 36 * spot - 12 * (y / H)) / 231, spot];
+}
+function colorAt(x, y) {
+  const [f, s] = lightAt(x, y), add = 7 * s;
+  return [PAPER_RGB[0] * f + add, PAPER_RGB[1] * f + add, PAPER_RGB[2] * f + add];
+}
+
+function noiseCanvas(w, h, spread, alphaOnly, rng = Math.random) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); const id = x.createImageData(w, h); const d = id.data;
+  for (let i = 0; i < w * h; i++) {
+    if (alphaOnly) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 0; d[i * 4 + 3] = rng() * spread; }
+    else { const v = 128 + (rng() - 0.5) * spread; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+  }
+  x.putImageData(id, 0, 0); return c;
+}
+
+/* 종이 표면의 미세한 요철: 노이즈를 흐리게 한 높이값을 왼쪽 위 빛으로 양각 처리한 타일 (네 변이 이어짐) */
+function toothTile(N, seed, k) {
+  const rng = mulberry32(seed);
+  const at = (a, x, y) => a[((y + N) % N) * N + ((x + N) % N)];
+  const blur = src => {
+    const out = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      let s = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) s += at(src, x + i, y + j);
+      out[y * N + x] = s / 9;
+    }
+    return out;
+  };
+  const raw = new Float32Array(N * N);
+  for (let i = 0; i < raw.length; i++) raw[i] = rng();
+  const fine = blur(raw), coarse = blur(blur(blur(fine)));
+  const c = document.createElement('canvas'); c.width = c.height = N;
+  const g = c.getContext('2d'), id = g.createImageData(N, N), d = id.data;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const e = (at(fine, x - 1, y - 1) - at(fine, x + 1, y + 1)) * k
+            + (at(coarse, x - 2, y - 2) - at(coarse, x + 2, y + 2)) * k * 1.8;
+    const v = clamp(128 + e, 0, 255), i = (y * N + x) * 4;
+    d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+  }
+  g.putImageData(id, 0, 0);
+  return c;
+}
+const TOOTH = toothTile(256, 11, 300);
+const FINE = noiseCanvas(220, 220, 70, false, mulberry32(5));
+// 구멍 바닥은 다른 종이이므로 결을 따로 만들고, 크기와 시작점도 달리해서 위 종이의 무늬와 이어지지 않게 함
+const UNDER_TOOTH = toothTile(256, 47, 220);
+const UNDER_TILE = 0.7;   // 위 종이 결 대비 크기
+underFx.style.backgroundImage = `url(${UNDER_TOOTH.toDataURL()})`;
+underFx.style.backgroundPosition = '37px 61px';
+const TOOTH_ALPHA = 0.13;   // 종이 표면·플랩 뒷면 요철의 세기 (overlay)
+// overlay는 중간 밝기에서 무늬가 가장 진해지므로, 그대로 쓰면 그늘진 플랩일수록 요철이 오히려 거칠어 보임.
+// 실제로는 받는 빛이 줄면 요철의 명암도 줄어들므로, 무늬 세기가 밝기 b에 비례하도록 보정함 (bs: 평평한 종이 밝기)
+const overlayGain = x => Math.max(0.05, x < 0.5 ? 2 * x : 2 * (1 - x));
+function toothAlphaAt(bs, b) {
+  bs = Math.min(bs, 0.97); b = Math.min(b, 0.97);
+  return clamp(TOOTH_ALPHA * (b / bs) * overlayGain(bs) / overlayGain(b), 0, TOOTH_ALPHA * 1.2);
+}
+
+// 종이 섬유: 짧고 가는 곡선을 밝게·어둡게 흩뿌림
+function drawFibers(p, rng) {
+  const n = Math.round(W * H / 650);
+  p.lineCap = 'round';
+  for (let i = 0; i < n; i++) {
+    const x = rng() * W, y = rng() * H, a = rng() * TAU, L = 3 + rng() * rng() * 18;
+    const bend = (rng() - 0.5) * L * 0.7;
+    const ex = x + Math.cos(a) * L, ey = y + Math.sin(a) * L;
+    const mx = (x + ex) / 2 - Math.sin(a) * bend, my = (y + ey) / 2 + Math.cos(a) * bend;
+    p.strokeStyle = rng() < 0.62 ? `rgba(255,255,255,${0.05 + rng() * 0.1})` : `rgba(0,0,0,${0.03 + rng() * 0.05})`;
+    p.lineWidth = 0.35 + rng() * 0.65;
+    p.beginPath(); p.moveTo(x, y); p.quadraticCurveTo(mx, my, ex, ey); p.stroke();
+  }
+}
+
+/* 캔버스 음각: draw(g)로 그린 모양을 종이에 눌러 찍은 것처럼 표현합니다.
+   box는 CSS px 영역, depth는 눌린 깊이(px), tint는 눌린 면의 색 */
+function debossOnCanvas(p, box, draw, depth, tint) {
+  const w = Math.ceil(box.w * DPR), h = Math.ceil(box.h * DPR);
+  if (w < 1 || h < 1) return;
+  const make = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const ox = Math.round(box.x * DPR), oy = Math.round(box.y * DPR);
+  const put = c => { p.save(); p.setTransform(1, 0, 0, 1, 0, 0); p.drawImage(c, ox, oy); p.restore(); };
+  const mask = make(), mg = mask.getContext('2d');
+  mg.setTransform(DPR, 0, 0, DPR, -ox, -oy);
+  mg.fillStyle = '#000';
+  draw(mg);
+  const d = depth * DPR, OFF = w + h + 400;
+
+  // 눌린 면
+  const fill = make(), fg = fill.getContext('2d');
+  fg.drawImage(mask, 0, 0);
+  fg.globalCompositeOperation = 'source-in'; fg.fillStyle = tint; fg.fillRect(0, 0, w, h);
+  put(fill);
+
+  // 안쪽 벽: 글자 바깥(반전 마스크)의 그림자를 글자 안쪽에만 남김
+  const inv = make(), ig = inv.getContext('2d');
+  ig.fillRect(0, 0, w, h);
+  ig.globalCompositeOperation = 'destination-out'; ig.drawImage(mask, 0, 0);
+  const layer = (src, keepOp, color, dx, dy, blur) => {
+    const c = make(), g = c.getContext('2d');
+    g.shadowColor = color; g.shadowBlur = blur; g.shadowOffsetX = OFF + dx; g.shadowOffsetY = dy;
+    g.drawImage(src, -OFF, 0);
+    g.shadowColor = 'transparent';
+    g.globalCompositeOperation = keepOp; g.drawImage(mask, 0, 0);
+    put(c);
+  };
+  layer(mask, 'destination-out', 'rgba(0,0,0,0.13)', -d * 0.55, -d * 0.8, d * 1.4);       // 바깥 왼쪽 위 턱의 그늘
+  layer(mask, 'destination-out', 'rgba(255,255,255,0.36)', d * 0.75, d * 1.1, d * 1.4);   // 바깥 오른쪽 아래 턱의 빛
+  layer(inv, 'destination-in', 'rgba(0,0,0,0.6)', d * 0.75, d * 1.1, d * 1.0);           // 안쪽 왼쪽 위 벽의 그늘
+  layer(inv, 'destination-in', 'rgba(255,255,255,0.5)', -d * 0.55, -d * 0.8, d * 0.8);    // 안쪽 오른쪽 아래 벽의 빛
+}
+
+function buildPaper() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  paper = document.createElement('canvas'); paper.width = cv.width; paper.height = cv.height;
+  const p = paper.getContext('2d');
+  const rng = mulberry32(20240611);   // 다시 그려도 같은 결이 나오도록 고정된 시드
+
+  PAPER_RGB = parseColor(CONTENT.theme.paper || THEME_DEFAULTS.paper, [231, 232, 234]);
+  CORE_RGB = mixRGB(PAPER_RGB, [252, 250, 246], 0.82);
+  toothPat = ctx.createPattern(TOOTH, 'repeat');
+  if (toothPat.setTransform && window.DOMMatrix) toothPat.setTransform(new DOMMatrix([1 / DPR, 0, 0, 1 / DPR, 0, 0]));
+  underFx.style.backgroundSize = `${256 * UNDER_TILE / DPR}px`;
+
+  // 1) 종이 색 × 조명 (저해상도로 계산 후 확대)
+  const q = 6, lw = Math.ceil(W / q) + 1, lh = Math.ceil(H / q) + 1;
+  const low = document.createElement('canvas'); low.width = lw; low.height = lh;
+  const lx = low.getContext('2d'); const id = lx.createImageData(lw, lh);
+  for (let y = 0; y < lh; y++) for (let x = 0; x < lw; x++) {
+    const c = colorAt(x * q, y * q), i = (y * lw + x) * 4;
+    id.data[i] = c[0]; id.data[i + 1] = c[1]; id.data[i + 2] = c[2]; id.data[i + 3] = 255;
+  }
+  lx.putImageData(id, 0, 0);
+  p.imageSmoothingEnabled = true; p.imageSmoothingQuality = 'high';
+  p.drawImage(low, -q * DPR / 2, -q * DPR / 2, lw * q * DPR, lh * q * DPR);
+
+  // 2) 얼룩 (저주파)
+  p.globalCompositeOperation = 'overlay';
+  p.globalAlpha = 0.2;
+  p.drawImage(noiseCanvas(Math.ceil(W / 16) + 2, Math.ceil(H / 16) + 2, 60, false, rng), 0, 0, paper.width, paper.height);
+  p.globalAlpha = 1; p.globalCompositeOperation = 'source-over';
+
+  // 3) 섬유
+  p.setTransform(DPR, 0, 0, DPR, 0, 0);
+  drawFibers(p, rng);
+  p.setTransform(1, 0, 0, 1, 0, 0);
+
+  // 4) 요철 + 미세한 결
+  p.globalCompositeOperation = 'overlay';
+  p.globalAlpha = TOOTH_ALPHA;
+  p.fillStyle = p.createPattern(TOOTH, 'repeat');
+  p.fillRect(0, 0, paper.width, paper.height);
+  p.globalAlpha = 0.1;
+  p.fillStyle = p.createPattern(FINE, 'repeat');
+  p.fillRect(0, 0, paper.width, paper.height);
+  p.globalAlpha = 1; p.globalCompositeOperation = 'source-over';
+
+  // 5) 제목: 음각(눌러 찍음) 또는 인쇄
+  p.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const ts = clamp(W * 0.05, 26, 56);
+  const ty = Math.max(ts * 1.7, H * 0.14);
+  const ss = Math.max(12, ts * 0.3), sy = ty + ts * 0.8;
+  const lines = [
+    { text: CONTENT.title, font: `700 ${ts}px ${FONT}`, ls: `${-ts * 0.02}px`, size: ts, y: ty, color: 'rgba(24,24,26,0.92)' },
+    { text: CONTENT.subtitle, font: `500 ${ss}px ${FONT}`, ls: '0px', size: ss, y: sy, color: 'rgba(90,90,96,0.85)' },
+  ];
+  p.textAlign = 'center'; p.textBaseline = 'alphabetic';
+  for (const l of lines) {
+    if (!l.text.trim()) continue;
+    const setFont = g => { g.font = l.font; if ('letterSpacing' in g) g.letterSpacing = l.ls; g.textAlign = 'center'; g.textBaseline = 'alphabetic'; };
+    setFont(p);
+    if (textStyle() === 'print') { p.fillStyle = l.color; p.fillText(l.text, W / 2, l.y); continue; }
+    const tw = p.measureText(l.text).width;
+    const box = { x: W / 2 - tw / 2 - l.size * 0.4, y: l.y - l.size * 1.1, w: tw + l.size * 0.8, h: l.size * 1.55 };
+    debossOnCanvas(p, box, g => { setFont(g); g.fillText(l.text, W / 2, l.y); },
+      clamp(l.size * 0.05, 0.8, 2.6), 'rgba(0,0,0,0.13)');
+  }
+  p.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+/* ---------------- 기하 ---------------- */
+function jagged(p, q, rng, rough, depth) {
+  let pts = [p, q];
+  let amp = Math.hypot(q.x - p.x, q.y - p.y) * rough;
+  for (let k = 0; k < depth; k++) {
+    const next = [pts[0]];
+    for (let j = 0; j < pts.length - 1; j++) {
+      const a = pts[j], b = pts[j + 1];
+      const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
+      const off = (rng() * 2 - 1) * amp;
+      next.push({ x: (a.x + b.x) / 2 - dy / L * off, y: (a.y + b.y) / 2 + dx / L * off }, b);
+    }
+    pts = next; amp *= 0.55;
+  }
+  for (let i = 1; i < pts.length - 1; i++) { pts[i].x += (rng() - 0.5) * 0.9; pts[i].y += (rng() - 0.5) * 0.9; }
+  return pts;
+}
+
+function tornEdge(a, b, rng) {
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+  let nx = -dy / L, ny = dx / L;
+  if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+  const bulge = L * (0.12 + rng() * 0.18);
+  const coarse = [];
+  for (let i = 0; i <= 3; i++) {
+    const t = i / 3, o = Math.sin(Math.PI * t) * bulge * (0.75 + rng() * 0.5);
+    coarse.push({ x: a.x + dx * t + nx * o, y: a.y + dy * t + ny * o });
+  }
+  coarse[0] = { x: a.x, y: a.y }; coarse[3] = { x: b.x, y: b.y };
+  let out = [coarse[0]];
+  for (let i = 0; i < 3; i++) out = out.concat(jagged(coarse[i], coarse[i + 1], rng, 0.2, 3).slice(1));
+  return out;
+}
+
+function clipHalf(pts, inside, inter) {
+  const res = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const cur = pts[i], prev = pts[(i + n - 1) % n];
+    const ci = inside(cur), pi = inside(prev);
+    if (ci) { if (!pi) res.push(inter(prev, cur)); res.push(cur); }
+    else if (pi) res.push(inter(prev, cur));
+  }
+  return res;
+}
+function lerpAtD(a, b, d) { const t = (d - a.d) / ((b.d - a.d) || 1e-9); return { s: a.s + (b.s - a.s) * t, d }; }
+function clipBand(pts, d0, d1) {
+  let o = clipHalf(pts, p => p.d >= d0, (a, b) => lerpAtD(a, b, d0));
+  if (o.length) o = clipHalf(o, p => p.d <= d1, (a, b) => lerpAtD(a, b, d1));
+  return o;
+}
+
+/* 플랩 단면의 각도 φ(t). t는 경첩(0)에서 플랩 끝(1)까지의 위치이고, φ는 종이가 원래 면에서 들린 각도
+   - 굽힘: 경첩에서 0 → phiH 로 길이 tb 동안 둥글게 휘어 넘어감 (반지름 rb)
+   - 말림: tr 이후 끝으로 갈수록 곡률이 커지며 curl 만큼 더 돌아감. 음수면 위로 올라가 경첩 쪽으로 말림 */
+const smooth01 = x => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+const bendPhi = (p, t) => p.phiH * smooth01(t / p.tb);
+const rollPhi = (p, t) => (t <= p.tr ? 0 : p.curl * Math.pow(Math.min(1, (t - p.tr) / (1 - p.tr)), 1.6));
+
+function makeHole(cx, cy, R) {
+  const seed = (Math.random() * 4294967296) >>> 0;
+  const rng = mulberry32(seed);
+  const rngE = mulberry32(seed ^ 0x9E3779B9);   // 단면 방향 전용 (모양을 정하는 rng 순서에 영향을 주지 않게 분리)
+  const rngF = mulberry32(seed ^ 0x85EBCA6B);   // 굽힘·말림 전용 (같은 이유로 분리)
+  const K = 5 + Math.floor(rng() * 4);
+  const w = Array.from({ length: K }, () => 0.65 + rng() * 0.7);
+  const wsum = w.reduce((a, b) => a + b, 0);
+  let ang = rng() * TAU;
+  const verts = [];
+  for (let k = 0; k < K; k++) {
+    const r = R * (0.8 + rng() * 0.38);
+    verts.push({ x: Math.cos(ang) * r, y: Math.sin(ang) * r });
+    ang += w[k] / wsum * TAU;
+  }
+  const tip = { x: (rng() - 0.5) * R * 0.14, y: (rng() - 0.5) * R * 0.14 };
+  const tears = verts.map(v => jagged(v, tip, rng, 0.09, 5));
+
+  const isPetal = new Array(K).fill(true);
+  const nTorn = 1 + (rng() < 0.5 ? 1 : 0);
+  for (let i = 0; i < nTorn; i++) isPetal[Math.floor(rng() * K)] = false;
+
+  const boundary = [], torn = [], kinds = [], hingeD = [];
+  let inr = Infinity;
+  for (let k = 0; k < K; k++) {
+    const a = verts[k], b = verts[(k + 1) % K];
+    if (isPetal[k]) {
+      // 접힌 선 쪽 가장자리도 살짝 뜯긴 느낌: 안쪽으로만 들쭉날쭉
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      let nx = -(b.y - a.y) / L, ny = (b.x - a.x) / L;
+      if (nx * (tip.x - a.x) + ny * (tip.y - a.y) < 0) { nx = -nx; ny = -ny; }
+      const jl = jagged(a, b, rng, 0.045, 4).map(p => {
+        const d = (p.x - a.x) * nx + (p.y - a.y) * ny;
+        return d < 0 ? { x: p.x - 2 * d * nx, y: p.y - 2 * d * ny } : p;
+      });
+      for (let i = 0; i < jl.length - 1; i++) boundary.push(jl[i]);
+      torn.push(jl); kinds.push('hinge');
+      hingeD[k] = Math.abs(a.x * b.y - a.y * b.x) / L;
+      inr = Math.min(inr, hingeD[k]);
+    } else {
+      const tp = tornEdge(a, b, rng);
+      torn.push(tp); kinds.push('tear');
+      for (let i = 0; i < tp.length - 1; i++) { boundary.push(tp[i]); inr = Math.min(inr, Math.hypot(tp[i].x, tp[i].y)); }
+    }
+  }
+
+  const petalIdx = []; for (let k = 0; k < K; k++) if (isPetal[k]) petalIdx.push(k);
+  const standing = rng() < 0.4 ? petalIdx[Math.floor(rng() * petalIdx.length)] : -1;
+  // 실제 종이를 찢으면 맞닿은 두 조각 중 한쪽에만 흰 속심이 비스듬히 넓게 드러남.
+  // 방사형 균열마다 어느 쪽이 그런지 정함: true면 이 균열을 A변으로 쓰는 플랩, false면 B변으로 쓰는 이웃 플랩
+  const tearSide = verts.map(() => rngE() < 0.5);
+  let inrBend = Infinity;   // 경첩 굽힘이 구멍 안쪽으로 튀어나온 만큼 문구가 들어갈 자리를 줄임
+  const petals = petalIdx.map(k => {
+    const A = verts[k], B = verts[(k + 1) % K];
+    const tA = tears[k], tB = tears[(k + 1) % K], n = tA.length;
+    // 플랩 끝이 잘린 위치 (균열을 따라 중심 쪽으로 62~95%): 길게 남아야 바깥으로 젖혀진 뒤 말릴 여유가 생김
+    const ia = Math.floor((0.62 + rng() * 0.33) * (n - 1));
+    const ib = Math.floor((0.62 + rng() * 0.33) * (n - 1));
+    const cut = jagged(tB[ia], tA[ib], rng, 0.28, 3);
+    const poly = [A, B];
+    for (let i = 1; i <= ia; i++) poly.push(tB[i]);
+    for (let i = 1; i < cut.length - 1; i++) poly.push(cut[i]);
+    for (let i = ib; i >= 1; i--) poly.push(tA[i]);
+
+    const L = Math.hypot(B.x - A.x, B.y - A.y);
+    const u = { x: (B.x - A.x) / L, y: (B.y - A.y) / L };
+    let nn = { x: -u.y, y: u.x };
+    if ((tip.x - A.x) * nn.x + (tip.y - A.y) * nn.y < 0) nn = { x: -nn.x, y: -nn.y };
+    const loc = poly.map(p => ({
+      s: (p.x - A.x) * u.x + (p.y - A.y) * u.y,
+      d: Math.max(0, (p.x - A.x) * nn.x + (p.y - A.y) * nn.y),
+    }));
+    loc[0].d = 0; loc[1].d = 0;
+    const D = Math.max(...loc.map(p => p.d)) || 1;
+
+    let phiH, curl;
+    // 바깥으로 젖혀진 뒤 끝부분이 다시 위로 말려 올라가야 입체감과 그림자가 생김 (curl < 0)
+    if (k === standing) { phiH = 1.25 + rng() * 0.35; curl = 0.35 + rng() * 0.5; }
+    else { phiH = 2.3 + rng() * 0.55; curl = rng() < 0.75 ? -(0.2 + rng() * 0.65) : rng() * 0.3; }
+    // 끝부분 말림: 젖혀진 플랩의 절반 정도는 끝부분이 위로 올라가 경첩 쪽으로 넘어가면서 원통처럼 말림.
+    // 플랩이 바깥으로 충분히 펼쳐진 다음에 말려야 하므로 끝에서 38~60% 구간만 말음
+    let rollLen = 0.5 + rngF() * 0.4;
+    if (k !== standing && rngF() < 0.5) { curl = -(2.6 + rngF() * 1.8); rollLen = 0.38 + rngF() * 0.22; }
+    if (phiH + curl > 3.05) curl = 3.05 - phiH;
+    // 경첩 쪽 굽힘: 직선으로 꺾지 않고 반지름 rb로 둥글게 휘어 넘어감 (굽힘이 플랩 길이의 20%를 넘지 않게)
+    const rb = Math.min(R * (0.045 + rngF() * 0.06), D * 0.2 / phiH);
+    const tb = rb * phiH / D;
+    const shape = { phiH, curl, tb, tr: Math.max(1 - rollLen, tb + 0.08) };
+    inrBend = Math.min(inrBend, hingeD[k] - rb);
+
+    // 띠 경계(d 값): 각도 변화가 STRIP_DPHI를 넘거나 길이가 STRIP_MAX를 넘을 때마다 나눔
+    const db = [0];
+    for (let j = 1, lastPhi = 0, lastT = 0, N = 600; j <= N; j++) {
+      const t = j / N, ph = bendPhi(shape, t) + rollPhi(shape, t);
+      if (j === N || Math.abs(ph - lastPhi) >= STRIP_DPHI || t - lastT >= STRIP_MAX) { db.push(t * D); lastPhi = ph; lastT = t; }
+    }
+    const ns = db.length - 1;
+
+    // 플랩 가장자리 단면의 굵기 (점마다 조금씩 달라짐)
+    let ev = 0.6 + rng() * 1.2;
+    const ew = loc.map(() => (ev = clamp(ev + (rng() - 0.5) * 0.9 + (rng() < 0.05 ? 1.4 : 0), 0.3, 3.2)));
+    // 꼭짓점 v에서 시작하는 변에 흰 단면이 넓게 드러나는지: [B, tB…] 구간은 B변, 이어서 끝이 끊긴 변, 나머지는 A변
+    const nB = ia, nCut = cut.length - 2;
+    const onB = !tearSide[(k + 1) % K], onA = tearSide[k], onCut = rngE() < 0.5;
+    const edgeOn = poly.map((_, v) => (v <= nB ? onB : v <= nB + 1 + nCut ? onCut : onA));
+
+    // 가장자리 선분을 띠 경계에서 잘라 띠마다 나눠 둠. 말린 플랩은 띠를 높이 순서로 그리므로,
+    // 가장자리도 자기 띠와 함께 그려야 위에 겹친 띠에 제대로 가려짐 (경첩 변 0→1은 제외)
+    const nl = loc.length, edges = Array.from({ length: ns }, () => []);
+    for (let v = 1; v < nl; v++) {
+      const a = loc[v], b = loc[(v + 1) % nl], span = b.d - a.d;
+      const seg = { on: edgeOn[v], w: (ew[v] + ew[(v + 1) % nl]) / 2 };
+      for (let i = 0; i < ns; i++) {
+        let t0, t1;
+        if (Math.abs(span) < 1e-9) {
+          if (a.d < db[i] || a.d > db[i + 1] || (a.d === db[i + 1] && i < ns - 1)) continue;
+          t0 = 0; t1 = 1;
+        } else {
+          t0 = clamp((db[i] - a.d) / span, 0, 1); t1 = clamp((db[i + 1] - a.d) / span, 0, 1);
+          if (t0 > t1) [t0, t1] = [t1, t0];
+          if (t1 - t0 < 1e-9) continue;
+        }
+        edges[i].push({ ...seg, s0: a.s + (b.s - a.s) * t0, d0: a.d + span * t0, s1: a.s + (b.s - a.s) * t1, d1: a.d + span * t1 });
+      }
+    }
+    return { A, u, n: nn, loc, D, ...shape, db, ns, edges };
+  });
+
+  // 찢긴 단면: 종이 쪽으로 드러나는 섬유 띠(폭이 들쭉날쭉)와, 구멍 쪽으로 삐져나온 섬유 가닥
+  const bands = torn.map((line, li) => {
+    const tear = kinds[li] === 'tear';
+    const lo = tear ? 0.6 : 0.2, hi = tear ? 7.5 : 0.8;
+    let v = lo + rng() * (hi - lo) * 0.5;
+    // 찢는 방향이 바뀌는 구간마다 흰 속심이 이쪽에 넓게 드러나거나 거의 보이지 않게 함
+    let on = rngE() < 0.6, side = on ? 1 : 0.12;
+    const outer = [], inner = [];
+    for (const pt of line) {
+      // 대부분은 가늘다가 군데군데 넓게 벗겨진 부분이 생기도록
+      v = clamp(v + (rng() - 0.5) * (hi - lo) * 0.45 + (rng() < 0.06 ? (hi - lo) * 0.5 : 0), lo, hi);
+      v = lo + (v - lo) * 0.9;
+      if (tear) { if (rngE() < 0.07) on = !on; side += ((on ? 1 : 0.12) - side) * 0.35; }
+      const r = Math.hypot(pt.x, pt.y) || 1, w = v * (0.6 + rng() * 0.8) * (tear ? side : 1), wi = w * (0.3 + rng() * 0.35);
+      outer.push({ x: pt.x + pt.x / r * w, y: pt.y + pt.y / r * w });
+      inner.push({ x: pt.x + pt.x / r * wi, y: pt.y + pt.y / r * wi });
+    }
+    return { outer, inner };
+  });
+  const hairs = [];
+  torn.forEach((line, li) => {
+    if (kinds[li] !== 'tear') return;
+    for (let i = 1; i < line.length; i++) {
+      const a = line[i - 1], b = line[i];
+      const cnt = Math.floor(Math.hypot(b.x - a.x, b.y - a.y) / 4.5 + rng());
+      for (let c = 0; c < cnt; c++) {
+        const t = rng(), x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+        const r = Math.hypot(x, y) || 1, sx = x + x / r * 0.8, sy = y + y / r * 0.8;
+        const ang = Math.atan2(-y, -x) + (rng() - 0.5) * 1.4;
+        const len = 1.2 + rng() * rng() * 7.5, bend = (rng() - 0.5) * len * 0.9;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        hairs.push({
+          x: sx, y: sy, ex: sx + ca * len, ey: sy + sa * len,
+          mx: sx + ca * len * 0.5 - sa * bend, my: sy + sa * len * 0.5 + ca * bend,
+          w: 0.35 + rng() * 0.55, a: 0.45 + rng() * 0.5,
+        });
+      }
+    }
+  });
+
+  return { cx, cy, R, seed, tip, tears, boundary, torn, kinds, bands, hairs, petals, inr: Math.max(Math.min(inr, inrBend), inr * 0.6) * 0.9 };
+}
+
+/* ---------------- 구멍 주변 종이의 변형 ----------------
+   뒤에서 밀려 찢어진 종이는 구멍 쪽으로 살짝 부풀어 오르고, 균열이 멈춘 모서리에서 바깥으로 주름이 퍼짐.
+   높이를 격자에 계산한 뒤 기울기에서 명암만 구해 종이 위에 덧칠함 (구멍마다 처음 한 번만 계산)
+   rim: 가장자리가 들린 높이, rimLen: 들림이 줄어드는 거리, lump: 넓게 부푼 곳의 높이, reach: 변형이 미치는 거리 (모두 R 대비)
+   crease: 주름 가운데 선의 기울기, cells: R 길이에 들어가는 격자 칸 수 */
+const RELIEF = { rim: 0.075, rimLen: 0.42, lump: 0.05, reach: 1.45, crease: 0.16, gain: 1, cells: 80 };
+
+// 원형 배열의 빈 칸(NaN)을 앞뒤 값으로 이어 채운 뒤, 반지름 rad로 passes번 흐리게 함
+function circSmooth(a, rad, passes) {
+  const n = a.length, known = [];
+  for (let i = 0; i < n; i++) if (!Number.isNaN(a[i])) known.push(i);
+  if (!known.length) { a.fill(0); return a; }
+  for (let k = 0; k < known.length; k++) {
+    const i0 = known[k], i1 = known[(k + 1) % known.length], gap = ((i1 - i0 + n) % n) || n;
+    for (let g = 1; g < gap; g++) a[(i0 + g) % n] = a[i0] + (a[i1] - a[i0]) * g / gap;
+  }
+  for (let p = 0; p < passes; p++) {
+    const src = a.slice();
+    for (let i = 0; i < n; i++) {
+      let s = 0;
+      for (let j = -rad; j <= rad; j++) s += src[(i + j + n) % n];
+      a[i] = s / (2 * rad + 1);
+    }
+  }
+  return a;
+}
+
+// 높이 격자를 계산해 명암 두 장(어두운 쪽 알파, 밝은 쪽 회색)의 픽셀 값을 돌려줌.
+// DOM을 쓰지 않으므로 워커에서도 그대로 실행됨 (아래 reliefWorker가 이 함수의 소스를 워커로 보냄)
+function reliefData(h) {
+  const R = h.R, rng = mulberry32(h.seed ^ 0x27D4EB2F);
+  const verts = h.tears.map(t => t[0]);
+
+  // 경계를 각도별로 정리: 경계까지의 반지름 rB(θ)와 들림 세기 amp(θ).
+  // 경첩 변은 접힌 플랩에 대부분 가려지고 플랩 밑동과 이어져야 하므로 약하게, 찢긴 변과 균열 끝은 강하게 들림
+  const NB = 180;
+  const binF = (x, y) => (Math.atan2(y, x) + Math.PI) / TAU * NB;
+  const atBin = (a, f) => {
+    const u = f - 0.5, b0 = Math.floor(u), t = u - b0;
+    return a[((b0 % NB) + NB) % NB] * (1 - t) + a[(((b0 + 1) % NB) + NB) % NB] * t;
+  };
+  const rB = new Float32Array(NB).fill(NaN), amp = new Float32Array(NB).fill(NaN);
+  const wS = new Float32Array(NB), wC = new Float32Array(NB);
+  h.torn.forEach((line, li) => {
+    const w = h.kinds[li] === 'tear' ? 1 : 0.4;
+    for (let i = 0; i < line.length - 1; i++) {
+      const p = line[i], b = Math.min(NB - 1, Math.floor(binF(p.x, p.y))), r = Math.hypot(p.x, p.y);
+      rB[b] = Number.isNaN(rB[b]) ? r : Math.max(rB[b], r);
+      wS[b] += w; wC[b]++;
+    }
+  });
+  for (let b = 0; b < NB; b++) if (wC[b]) amp[b] = wS[b] / wC[b];
+  circSmooth(rB, 2, 1); circSmooth(amp, 5, 2);
+  const ph = [rng() * TAU, rng() * TAU, rng() * TAU];
+  for (let b = 0; b < NB; b++) {
+    const th = (b + 0.5) / NB * TAU - Math.PI;
+    let vb = 0;
+    for (const v of verts) { let d = Math.abs(th - Math.atan2(v.y, v.x)); d = Math.min(d, TAU - d); vb += Math.exp(-((d / 0.14) ** 2)); }
+    amp[b] = amp[b] * (0.72 + 0.22 * Math.sin(2 * th + ph[0]) + 0.16 * Math.sin(3 * th + ph[1]) + 0.1 * Math.sin(5 * th + ph[2])) + 0.4 * vb;
+  }
+
+  let rMax = 0; for (let b = 0; b < NB; b++) rMax = Math.max(rMax, rB[b]);
+  const ext = rMax + R * RELIEF.reach;
+  const cell = R / RELIEF.cells, N = Math.ceil(2 * ext / cell) + 1;
+  const hg = new Float32Array(N * N), fade = new Float32Array(N * N);
+  const lam = RELIEF.rimLen * R, rimH = RELIEF.rim * R, fA = 0.6 * R, fB = (RELIEF.reach - 0.6) * R;
+
+  // 1) 가장자리 들림: 바깥으로 갈수록 지수적으로 낮아짐. 구멍 안쪽으로는 같은 기울기로 이어서 경계에서 꺾이지 않게 함
+  for (let j = 0; j < N; j++) {
+    const y = -ext + j * cell;
+    for (let i = 0; i < N; i++) {
+      const x = -ext + i * cell, f = binF(x, y), e = Math.hypot(x, y) - atBin(rB, f);
+      const g = e > 0 ? Math.exp(-e / lam) : 1 + Math.min(-e, 0.3 * R) / lam;
+      hg[j * N + i] = rimH * atBin(amp, f) * g;
+      fade[j * N + i] = 1 - smooth01((e - fA) / fB);
+    }
+  }
+  const box = (x0, y0, x1, y1) => [
+    Math.max(0, Math.floor((x0 + ext) / cell)), Math.min(N - 1, Math.ceil((x1 + ext) / cell)),
+    Math.max(0, Math.floor((y0 + ext) / cell)), Math.min(N - 1, Math.ceil((y1 + ext) / cell)),
+  ];
+
+  // 2) 넓게 부푼 곳과 살짝 꺼진 곳: 경계가 매끄러운 (1 - d²/r²)³ 모양을 구멍 둘레에 흩어 놓음
+  const bump = (cx, cy, r, a) => {
+    const [i0, i1, j0, j1] = box(cx - r, cy - r, cx + r, cy + r);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const dx = -ext + i * cell - cx, dy = -ext + j * cell - cy, q = 1 - (dx * dx + dy * dy) / (r * r);
+      if (q > 0) hg[j * N + i] += a * q * q * q;
+    }
+  };
+  for (let k = 0, nl = verts.length + 3; k < nl; k++) {
+    const th = rng() * TAU - Math.PI, rr = atBin(rB, (th + Math.PI) / TAU * NB) + R * (0.12 + rng() * 0.5);
+    bump(Math.cos(th) * rr, Math.sin(th) * rr, R * (0.38 + rng() * 0.32), R * RELIEF.lump * (0.5 + rng() * 0.5) * (rng() < 0.65 ? 1 : -1));
+  }
+
+  // 3) 주름: 가운데 선에서 꺾이는 단면 (1 - |q|/w)²이라 한쪽은 밝고 반대쪽은 어둡게 또렷한 선이 생김.
+  //    끝으로 갈수록 가늘고 얕아지며, bend만큼 활처럼 휨
+  const crease = (sx, sy, ang, L, w0, a, bend) => {
+    const ux = Math.cos(ang), uy = Math.sin(ang), vx = -uy, vy = ux, back = 0.05 * R;
+    const pad = w0 + Math.abs(bend) * L + back;
+    const ex = sx + ux * L, ey = sy + uy * L;
+    const [i0, i1, j0, j1] = box(Math.min(sx, ex) - pad, Math.min(sy, ey) - pad, Math.max(sx, ex) + pad, Math.max(sy, ey) + pad);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const dx = -ext + i * cell - sx, dy = -ext + j * cell - sy, s = dx * ux + dy * uy;
+      if (s < -back || s > L) continue;
+      const t = clamp(s / L, 0, 1), wc = w0 * (1 - 0.45 * t);
+      const q = Math.abs(dx * vx + dy * vy - 4 * bend * L * t * (1 - t));
+      if (q >= wc) continue;
+      const env = s < 0 ? 1 + s / back : Math.pow(1 - t, 1.4);
+      hg[j * N + i] += a * RELIEF.crease * wc * env * (1 - q / wc) ** 2;
+    }
+  };
+  // 균열 끝마다 바깥으로 뻗는 주름 하나와, 그 중간에서 갈라지는 가지 주름 1~2개
+  for (const v of verts) {
+    const psi = Math.atan2(v.y - h.tip.y, v.x - h.tip.x) + (rng() - 0.5) * 0.5;
+    const L = R * (0.4 + rng() * 0.55), sgn = rng() < 0.7 ? 1 : -1, w0 = R * (0.05 + rng() * 0.045);
+    const bend = (rng() - 0.5) * 0.16, nBr = 1 + (rng() < 0.5 ? 1 : 0);
+    crease(v.x, v.y, psi, L, w0, sgn, bend);
+    const ux = Math.cos(psi), uy = Math.sin(psi);
+    for (let b = 0; b < nBr; b++) {
+      const t0 = 0.12 + rng() * 0.38, o = 4 * bend * L * t0 * (1 - t0);
+      const sb = (rng() < 0.5 ? sgn : -sgn) * (0.55 + rng() * 0.3);
+      crease(v.x + ux * L * t0 - uy * o, v.y + uy * L * t0 + ux * o, psi + (rng() < 0.5 ? -1 : 1) * (0.35 + rng() * 0.5),
+        L * (0.3 + rng() * 0.35), w0 * 0.8, sb, (rng() - 0.5) * 0.2);
+    }
+  }
+  for (let k = 0; k < N * N; k++) hg[k] *= fade[k];
+
+  // 기울기 → 명암 s. 어두운 곳은 검정을 (1 - s)만큼 덮고(종이색 × s),
+  // 밝은 곳은 color-dodge로 종이색 ÷ (1 - v) = 종이색 × s 가 되게 함 (흰색을 섞으면 색이 바래 보임)
+  const dark = new Uint8ClampedArray(N * N * 4), light = new Uint8ClampedArray(N * N * 4);
+  const inv = 1 / (2 * cell);
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const k = j * N + i, o = k * 4;
+    const hx = (hg[j * N + Math.min(N - 1, i + 1)] - hg[j * N + Math.max(0, i - 1)]) * inv;
+    const hy = (hg[Math.min(N - 1, j + 1) * N + i] - hg[Math.max(0, j - 1) * N + i]) * inv;
+    const l = Math.sqrt(hx * hx + hy * hy + 1);
+    const s = 1 + (lum(-hx / l, -hy / l, 1 / l) / FLAT - 1) * RELIEF.gain;
+    const dz = rng();   // 8비트로 줄일 때 생기는 계단 무늬를 디더링으로 감춤
+    dark[o + 3] = s < 1 ? Math.min(255, Math.floor((1 - s) * 255 + dz)) : 0;
+    light[o] = light[o + 1] = light[o + 2] = s > 1 ? Math.min(255, Math.floor((1 - 1 / s) * 255 + dz)) : 0;
+    light[o + 3] = 255;
+  }
+  return { dark, light, ext, cell, N };
+}
+
+// 계산한 픽셀 값을 그릴 수 있는 캔버스 두 장으로 옮김 (메인 스레드)
+function reliefCanvases(d) {
+  const mk = data => {
+    const c = document.createElement('canvas'); c.width = c.height = d.N;
+    c.getContext('2d').putImageData(new ImageData(data, d.N, d.N), 0, 0);
+    return c;
+  };
+  return { dark: mk(d.dark), light: mk(d.light), ext: d.ext, cell: d.cell, N: d.N };
+}
+function buildRelief(h) { return reliefCanvases(reliefData(h)); }
+
+/* 주변 변형 계산은 구멍 하나에 20~30ms가 걸려서, 연달아 뚫으면 그 시간만큼 프레임이 멈춤.
+   그래서 구멍을 뚫는 순간 워커에 계산을 맡기고, 결과는 변형이 보이기 시작하는 프레임(0.1~0.2초 뒤) 전에 받음.
+   워커를 쓸 수 없는 환경이면 처음 그릴 때 메인 스레드에서 바로 계산함 (예전과 같은 동작) */
+const reliefJobs = new Map();   // 작업 번호 → 구멍
+let reliefWk = null, reliefWkOff = false, reliefSeq = 0;
+function reliefWorker() {
+  if (reliefWk || reliefWkOff) return reliefWk;
+  const giveUp = () => {
+    if (reliefWk) reliefWk.terminate();
+    reliefWk = null; reliefWkOff = true;
+    for (const h of reliefJobs.values()) h.reliefJob = 0;   // 기다리던 구멍은 메인 스레드에서 계산
+    reliefJobs.clear();
+  };
+  try {
+    const src = [
+      `'use strict';`,
+      `const TAU = ${TAU}, AMB = ${AMB}, DIF = ${DIF}, WRAP = ${WRAP}, SPEC = ${SPEC}, GLOSS = ${GLOSS};`,
+      `const LIGHT = ${JSON.stringify(LIGHT)}, HALF = ${JSON.stringify(HALF)}, RELIEF = ${JSON.stringify(RELIEF)};`,
+      `const clamp = ${clamp}, smooth01 = ${smooth01}, lum = ${lum};`,
+      `const FLAT = lum(0, 0, 1);`,
+      String(mulberry32), String(circSmooth), String(reliefData),
+      `onmessage = e => { const d = reliefData(e.data.h); postMessage({ id: e.data.id, d }, [d.dark.buffer, d.light.buffer]); };`,
+    ].join('\n');
+    reliefWk = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+  } catch (e) { giveUp(); return null; }
+  reliefWk.onmessage = e => {
+    const h = reliefJobs.get(e.data.id);
+    reliefJobs.delete(e.data.id);
+    if (!h || h.reliefJob !== e.data.id) return;
+    h.relief = reliefCanvases(e.data.d);
+    h.reliefJob = 0;
+    if (h.mode === 'done') requestRender();   // 애니메이션이 끝난 뒤에 도착했으면 한 번 더 그림
+  };
+  reliefWk.onerror = e => { if (e && e.preventDefault) e.preventDefault(); giveUp(); };
+  return reliefWk;
+}
+function requestRelief(h) {
+  const wk = reliefWorker();
+  if (!wk) return;
+  const id = ++reliefSeq;
+  h.reliefJob = id;
+  reliefJobs.set(id, h);
+  wk.postMessage({ id, h: { R: h.R, seed: h.seed, tip: h.tip, tears: h.tears.map(t => [t[0]]), torn: h.torn, kinds: h.kinds } });
+}
+
+/* ---------------- 프레임 상태 ---------------- */
+function boil(h, amt) {
+  h.j = {
+    dx: (Math.random() - 0.5) * 1.6 * amt,
+    dy: (Math.random() - 0.5) * 1.6 * amt,
+    rot: (Math.random() - 0.5) * 0.014 * amt,
+    sc: (Math.random() - 0.5) * 0.022 * amt,
+    phi: h.petals.map(() => (Math.random() - 0.5) * 0.09 * amt),
+  };
+}
+function toScreen(T, x, y) { return { x: T.cx + T.sc * (x * T.cr - y * T.sr), y: T.cy + T.sc * (x * T.sr + y * T.cr) }; }
+
+/* 프레임마다 띠 i의 방향(cosφ, sinφ)과 띠 시작점의 위치 X(접히는 방향)·Z(높이)를 계산합니다.
+   f는 접힘 진행도. 끝부분 말림은 플랩이 어느 정도 젖혀진 뒤(ROLL_START 이후)에 따라옴 */
+function petalFrame(p, f, jphi) {
+  const n = p.ns, c = [], sn = [], ph = [], X = [0], Z = [0], bc = [], bs = [];
+  const g = f <= ROLL_START ? 0 : Math.pow((f - ROLL_START) / (1 - ROLL_START), 1.3);
+  // 흔들림(jphi)은 굽힘이 끝난 부분부터 온전히 적용해서 경첩이 각지게 꺾이지 않게 함
+  const phiAt = t => Math.min(3.1, f * bendPhi(p, t) + g * rollPhi(p, t) + jphi * f * smooth01(t / p.tb));
+  for (let i = 0; i < n; i++) {
+    const phi = phiAt((p.db[i] + p.db[i + 1]) / 2 / p.D), L = p.db[i + 1] - p.db[i];
+    ph[i] = phi; c[i] = Math.cos(phi); sn[i] = Math.sin(phi);
+    X[i + 1] = X[i] + L * c[i]; Z[i + 1] = Z[i] + L * sn[i];
+  }
+  // 띠 경계에서의 각도: 띠 안쪽 명암을 경계 사이 그라데이션으로 칠하는 데 씀
+  for (let i = 0; i <= n; i++) { const phi = phiAt(p.db[i] / p.D); bc[i] = Math.cos(phi); bs[i] = Math.sin(phi); }
+  return { c, sn, ph, X, Z, bc, bs, fold: clamp(f * p.phiH / (Math.PI / 2), 0, 1) };
+}
+function mapLocal(p, pf, T, i, s, d) {
+  const di = d - p.db[i];
+  const X = pf.X[i] + di * pf.c[i], Z = pf.Z[i] + di * pf.sn[i];
+  const o = toScreen(T, p.A.x + s * p.u.x + X * p.n.x, p.A.y + s * p.u.y + X * p.n.y);
+  o.z = Z * T.sc; return o;
+}
+
+/* 플랩을 띠 단위 다각형으로 나눠 화면 좌표(높이 z 포함)로 옮깁니다. 그림자와 그리기에 같이 씀 */
+function petalStrips(st, p, pf) {
+  const T = st.T, out = [];
+  for (let i = 0; i < p.ns; i++) {
+    const c = pf.c[i], L = p.db[i + 1] - p.db[i];
+    // 다음 띠와 화면상 ~1.3px 겹치게 잘라서 이음새가 보이지 않게
+    const ov = i < p.ns - 1 ? Math.min(L * 0.6, 1.3 / (Math.max(0.05, Math.abs(c)) * T.sc)) : 0;
+    const strip = clipBand(p.loc, p.db[i], p.db[i + 1] + ov);
+    if (strip.length < 3) continue;
+    const pts = strip.map(q => mapLocal(p, pf, T, i, q.s, q.d));
+    let z = 0; for (const o of pts) z += o.z;
+    out.push({ i, strip, pts, z: z / pts.length });
+  }
+  return out;
+}
+
+function stateOf(h) {
+  const fr = FRAMES[h.fi], j = h.j;
+  const sc = fr.s * (1 + j.sc);
+  const T = { cx: h.cx + j.dx, cy: h.cy + j.dy, sc, cr: Math.cos(j.rot), sr: Math.sin(j.rot) };
+  const st = { h, T, dent: !!fr.dent, open: sc > 0 };
+  if (!st.open) return st;
+  st.boundary = h.boundary.map(p => toScreen(T, p.x, p.y));
+  st.torn = h.torn.map(l => l.map(p => toScreen(T, p.x, p.y)));
+  st.bands = h.bands.map(b => ({
+    outer: b.outer.map(p => toScreen(T, p.x, p.y)),
+    inner: b.inner.map(p => toScreen(T, p.x, p.y)),
+  }));
+  st.hairs = h.hairs.map(r => {
+    const s = toScreen(T, r.x, r.y), m = toScreen(T, r.mx, r.my), e = toScreen(T, r.ex, r.ey);
+    return { x: s.x, y: s.y, mx: m.x, my: m.y, ex: e.x, ey: e.y, w: r.w * Math.min(1, T.sc), a: r.a };
+  });
+  st.pf = h.petals.map((p, i) => petalFrame(p, fr.f, j.phi[i]));
+  return st;
+}
+
+/* ---------------- 그리기 ---------------- */
+function path(pts) {
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.closePath();
+}
+// 다각형 여러 개의 합집합 모양으로 흐린 그림자를 그림 (모양은 화면 밖에 그리고 그림자만 옮겨 옴)
+// 띠마다 앞뒤 방향이 달라 nonzero 규칙에서 서로 지워지지 않도록 모두 같은 방향으로 맞춤
+function shadowFill(polys, alpha, blur) {
+  const OFF = W + H + 2000;
+  ctx.save();
+  ctx.shadowColor = `rgba(0,0,0,${alpha})`;
+  ctx.shadowBlur = blur * DPR;
+  ctx.shadowOffsetX = OFF * DPR; ctx.shadowOffsetY = 0;
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); unionPath(polys, -OFF);
+  ctx.fill();
+  ctx.restore();
+}
+// 여러 다각형을 같은 감김 방향으로 맞춰 경로에 추가 (nonzero로 칠하거나 자르면 합집합이 됨)
+function unionPath(polys, dx = 0) {
+  for (const pts of polys) {
+    let area = 0;
+    for (let i = 0, n = pts.length; i < n; i++) { const a = pts[i], b = pts[(i + 1) % n]; area += a.x * b.y - b.x * a.y; }
+    const seq = area < 0 ? pts.slice().reverse() : pts;
+    ctx.moveTo(seq[0].x + dx, seq[0].y);
+    for (let i = 1; i < seq.length; i++) ctx.lineTo(seq[i].x + dx, seq[i].y);
+    ctx.closePath();
+  }
+}
+
+function drawDent(x, y, R, amt, h) {
+  const g = ctx.createRadialGradient(x + R * 0.05, y + R * 0.07, 0, x, y, R * 0.5);
+  g.addColorStop(0, `rgba(0,0,0,${0.2 * amt})`);
+  g.addColorStop(0.45, `rgba(0,0,0,${0.07 * amt})`);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, R * 0.5, 0, TAU); ctx.fill();
+  const hx = x - R * 0.17, hy = y - R * 0.21;
+  const g2 = ctx.createRadialGradient(hx, hy, 0, hx, hy, R * 0.32);
+  g2.addColorStop(0, `rgba(255,255,255,${0.4 * amt})`);
+  g2.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(hx, hy, R * 0.32, 0, TAU); ctx.fill();
+  if (h) { // 첫 균열
+    ctx.save();
+    ctx.strokeStyle = 'rgba(30,30,32,0.5)'; ctx.lineWidth = 0.9; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (const t of h.tears) {
+      const k = 0.2;
+      ctx.moveTo(x + t[0].x * k, y + t[0].y * k);
+      for (let i = 1; i < t.length; i++) ctx.lineTo(x + t[i].x * k, y + t[i].y * k);
+    }
+    ctx.stroke(); ctx.restore();
+  }
+}
+
+/* 구멍 주변의 들림과 주름 명암을 종이 위에 덧칠합니다. 플랩이 젖혀지는 만큼 같이 드러나고,
+   구멍을 뚫기 전에 그리므로 구멍 안쪽 부분은 함께 지워짐 */
+function drawRelief(st) {
+  const h = st.h, T = st.T;
+  const a = clamp(FRAMES[h.fi].f * 1.3, 0, 1);
+  if (a < 0.02) return;
+  if (!h.relief && h.reliefJob) return;   // 워커 계산을 기다리는 중 (보통 변형이 아주 옅은 첫 프레임 동안만 기다림)
+  const rl = h.relief || (h.relief = buildRelief(h));
+  const x0 = -rl.ext - rl.cell / 2, sz = rl.N * rl.cell;
+  ctx.save();
+  ctx.transform(T.sc * T.cr, T.sc * T.sr, -T.sc * T.sr, T.sc * T.cr, T.cx, T.cy);
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.globalAlpha = a;
+  ctx.drawImage(rl.dark, x0, x0, sz, sz);
+  ctx.globalCompositeOperation = 'color-dodge';
+  ctx.drawImage(rl.light, x0, x0, sz, sz);
+  ctx.restore();
+}
+
+/* 구멍 안쪽 바닥에 떨어지는 그림자. 종이가 바닥에서 조금 떠 있다고 보고 여러 겹으로 쌓습니다 */
+function innerShadow(pts) {
+  ctx.save();
+  ctx.beginPath(); path(pts); ctx.clip();
+  ctx.beginPath(); ctx.rect(-60, -60, W + 120, H + 120); path(pts);
+  ctx.fillStyle = '#000';
+  const layer = (color, blur, ox, oy) => {
+    ctx.shadowColor = color; ctx.shadowBlur = blur * DPR;
+    ctx.shadowOffsetX = ox * DPR; ctx.shadowOffsetY = oy * DPR;
+    ctx.fill('evenodd');
+  };
+  layer('rgba(0,0,0,0.5)', 2.5, 1, 1.5);         // 종이 단면 바로 아래의 접촉 그림자
+  layer('rgba(0,0,0,0.4)', 18, 9, 13);           // 빛 반대쪽(오른쪽 아래)으로 드리우는 그림자
+  layer('rgba(0,0,0,0.16)', 46, 3, 6);           // 구멍 전체가 어둑해지는 주변광 차폐
+  layer(rgba(PAPER_RGB, 0.18), 26, 0, 0);        // 종이 색이 반사되어 가장자리가 살짝 물듦
+  ctx.restore();
+}
+
+/* 구멍 쪽으로 삐져나온 섬유 가닥 (바닥에 옅은 그림자를 먼저 그림) */
+function drawHairs(st) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  const so = { x: SH.x * 3.5, y: SH.y * 3.5 };
+  for (const pass of [0, 1]) {
+    for (const r of st.hairs) {
+      const dx = pass ? 0 : so.x, dy = pass ? 0 : so.y;
+      ctx.strokeStyle = pass ? rgba(CORE_RGB, r.a) : `rgba(0,0,0,${r.a * 0.22})`;
+      ctx.lineWidth = pass ? r.w : r.w * 1.6;
+      ctx.beginPath();
+      ctx.moveTo(r.x + dx * 0.3, r.y + dy * 0.3);
+      ctx.quadraticCurveTo(r.mx + dx, r.my + dy, r.ex + dx, r.ey + dy);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+function drawPetalShadow(st, p, geo) {
+  let zmax = 0; for (const g of geo) for (const o of g.pts) zmax = Math.max(zmax, o.z);
+  if (zmax < 0.3) return;
+  // 높이 z만큼 빛 반대쪽으로 밀어 바닥(z = 0)에 떨어뜨림. 말린 플랩은 띠들의 합집합이 그림자 모양이 됨
+  const proj = kk => geo.map(g => g.pts.map(o => {
+    const z = Math.max(0, o.z) * kk;
+    return { x: o.x + z * SH.x, y: o.y + z * SH.y };
+  }));
+  shadowFill(proj(1.7), 0.22, 12 + zmax * 0.26);   // 멀리 퍼지는 부드러운 그림자
+  shadowFill(proj(1), 0.34, 2.5 + zmax * 0.08);    // 플랩 모양이 드러나는 그림자
+  shadowFill(geo.map(g => g.pts), 0.12, 5);        // 들린 종이 아래의 접촉 그늘
+}
+
+/* 플랩 그리기: 말린 부분은 자기 자신과 겹치므로 띠를 낮은 것부터 높은 것 순서로 칠하고(화가 알고리즘),
+   각 띠의 찢긴 가장자리도 그 띠와 함께 그려서 위에 겹친 띠에 가려지게 합니다 */
+function drawPetal(st, p, pf, geo) {
+  const T = st.T;
+  const mx = p.n.x * T.cr - p.n.y * T.sr, my = p.n.x * T.sr + p.n.y * T.cr;
+  const Ap = toScreen(T, p.A.x, p.A.y), md = mx * Ap.x + my * Ap.y;
+  // 띠 경계 j에서 보이는 면의 밝기. 앞면 법선 N = (-sinφ·m, cosφ), 뒷면이 보이면(sg = -1) -N
+  const shadeAt = (j, sg) => lum(-sg * pf.bs[j] * mx, -sg * pf.bs[j] * my, sg * pf.bc[j]) / FLAT;
+  const ek = Math.max(0.4, T.sc);
+
+  // 말린 부분(tr 이후)은 아래 플랩 위에 떠 있으므로, 아래 플랩을 먼저 그리고 그 위에 말린 부분의 그림자를 드리운 뒤 말린 부분을 그림.
+  // 이 그림자가 없으면 말린 윗면이 주변 종이와 같은 밝기라서 말림이 거의 보이지 않음
+  const sorted = geo.slice().sort((a, b) => a.z - b.z);
+  const rollFrom = p.db.findIndex(d => d >= p.tr * p.D - 1e-6);
+  const base = sorted.filter(g => g.i < rollFrom), roll = sorted.filter(g => g.i >= rollFrom);
+  drawSeq(base);
+  // 그림자를 드리우는 것은 아래 플랩보다 1.3rad 넘게 뒤로 감겨서 경첩 쪽으로 되돌아와 아래 플랩 위를 덮는 부분뿐임.
+  // 말림이 시작되는 이음매는 종이가 매끄럽게 이어지므로, 여기까지 포함하면 그림자 경계가 이음매에 걸려 회색 줄로 보임.
+  // 각도를 아래 플랩 기준으로 비교해야, 아직 말리지 않고 들리는 중인 플랩(말림 구간도 같은 각도)에 그림자가 생기지 않음
+  // (끝만 살짝 들린 플랩도 되돌아오는 부분이 없으므로 그림자가 없음)
+  const phB = rollFrom > 0 ? pf.ph[rollFrom - 1] : 0;
+  let back = 0;
+  const over = roll.filter(g => { const d = phB - pf.ph[g.i]; back = Math.max(back, d); return d > 1.3; });
+  if (base.length && over.length) {
+    const ka = smooth01((back - 1.3) / 0.9);   // 말림이 깊어지는 만큼 그림자가 진해지게 해서 갑자기 나타나지 않게 함
+    const z0 = pf.Z[rollFrom] * T.sc;
+    const cast = over.map(g => g.pts.map(o => {
+      const dz = Math.max(0, o.z - z0);
+      return { x: o.x + dz * SH.x, y: o.y + dz * SH.y };
+    }));
+    ctx.save();
+    ctx.beginPath(); unionPath(base.map(g => g.pts)); ctx.clip();
+    shadowFill(cast, 0.2 * ka, 6);      // 넓게 퍼지는 그늘
+    shadowFill(cast, 0.3 * ka, 1.5);    // 말린 부분 바로 아래의 진한 그늘
+    ctx.restore();
+  }
+  drawSeq(roll);
+
+  // 그리는 순서에서 연달아 나오는 앞면 띠(번호도 한 칸씩 이어짐)는 한 묶음으로 보고, 텍스처를 모두 깐 뒤 명암을 한 번에 칠함.
+  // 띠마다 명암을 따로 칠하면, 띠 경계의 안티앨리어싱 픽셀에서 앞 띠에 칠한 명암이 덜 덮이거나 두 번 겹쳐서
+  // 경계마다 가는 줄이 생김 (그늘진 면에서 특히 잘 보임)
+  function drawSeq(list) {
+    let run = [];
+    const flush = () => {
+      if (run.length) { frontShade(run); for (const g of run) drawStripEdges(p, pf, T, g.i, ek); }
+      run = [];
+    };
+    for (const g of list) {
+      if (pf.c[g.i] > 0.03) {
+        const n = run.length, d = n ? g.i - run[n - 1].i : 0, step = n > 1 ? run[n - 1].i - run[n - 2].i : d;
+        if (n && (Math.abs(d) !== 1 || d !== step)) flush();
+        frontTex(g); run.push(g);
+      } else {
+        flush();
+        backStrip(g);
+        drawStripEdges(p, pf, T, g.i, ek);
+      }
+    }
+    flush();
+  }
+
+  // 앞면: 원래 자리의 종이 텍스처(인쇄된 글자 포함)를 접힌 위치로 매핑
+  function frontTex({ i, strip, pts }) {
+    const c = pf.c[i], k = c - 1;
+    const e = T.sc * (pf.X[i] - p.db[i] * c);
+    const orig = strip.map(q => toScreen(T, p.A.x + q.s * p.u.x + q.d * p.n.x, p.A.y + q.s * p.u.y + q.d * p.n.y));
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const o of orig) { x0 = Math.min(x0, o.x); y0 = Math.min(y0, o.y); x1 = Math.max(x1, o.x); y1 = Math.max(y1, o.y); }
+    x0 = Math.max(0, Math.floor(x0 - 2)); y0 = Math.max(0, Math.floor(y0 - 2));
+    x1 = Math.min(W, Math.ceil(x1 + 2)); y1 = Math.min(H, Math.ceil(y1 + 2));
+    ctx.save();
+    ctx.beginPath(); path(pts); ctx.clip();
+    // 바깥쪽 영역 대비 기본 채움
+    const col = colorAt((x0 + x1) / 2, (y0 + y1) / 2);
+    ctx.fillStyle = `rgb(${col[0] | 0},${col[1] | 0},${col[2] | 0})`; ctx.fill();
+    if (x1 > x0 && y1 > y0) {
+      ctx.transform(1 + k * mx * mx, k * mx * my, k * mx * my, 1 + k * my * my,
+                    -k * mx * md + e * mx, -k * my * md + e * my);
+      ctx.drawImage(paper, x0 * DPR, y0 * DPR, (x1 - x0) * DPR, (y1 - y0) * DPR, x0, y0, x1 - x0, y1 - y0);
+    }
+    ctx.restore();
+  }
+
+  // 앞면 명암: 묶음 전체에 접히는 방향으로 그라데이션을 한 번 칠함 (띠 경계마다 그 경계의 밝기를 색 지점으로 넣음).
+  // 명암은 종이색에 곱해서 적용함. 흰색을 덧칠하면 밝은 면의 채도가 빠져 분홍빛 회색이 되고,
+  // 빛을 받는 경첩 굽힘 부분이 회색 줄처럼 보임 (빨간 종이에서 특히 두드러짐).
+  // 어두운 쪽은 검은색을 (1 - s)만큼 덮고, 밝은 쪽은 color-dodge로 c / (1 - v) = c·s가 되도록 v = 1 - 1/s 회색을 씌움
+  // (color-dodge에서 검은색은 색을 바꾸지 않으므로 s ≤ 1인 쪽은 v = 0)
+  function frontShade(run) {
+    let a = run[0].i, b = a;
+    for (const g of run) { a = Math.min(a, g.i); b = Math.max(b, g.i); }
+    const ss = [];
+    for (let j = a; j <= b + 1; j++) ss.push(1 + (shadeAt(j, 1) - 1) * 0.9);
+    // 앞면 띠는 cosφ > 0이라 X가 번호 순서대로 늘어남
+    const len = T.sc * (pf.X[b + 1] - pf.X[a]);
+    const fillWith = paint => {
+      if (len < 0.5) return paint(ss.reduce((x, y) => x + y) / ss.length);
+      const g = ctx.createLinearGradient(Ap.x + mx * T.sc * pf.X[a], Ap.y + my * T.sc * pf.X[a],
+                                         Ap.x + mx * T.sc * pf.X[b + 1], Ap.y + my * T.sc * pf.X[b + 1]);
+      let t = 0;
+      for (let j = a; j <= b + 1; j++) { t = clamp(T.sc * (pf.X[j] - pf.X[a]) / len, t, 1); g.addColorStop(t, paint(ss[j - a])); }
+      return g;
+    };
+    ctx.beginPath(); unionPath(run.map(g => g.pts));
+    if (Math.min(...ss) < 1) {
+      ctx.fillStyle = fillWith(s => `rgba(0,0,0,${Math.max(0, 1 - s)})`);
+      ctx.fill();
+    }
+    if (Math.max(...ss) > 1) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'color-dodge';
+      ctx.fillStyle = fillWith(s => { const v = Math.round(Math.max(0, 1 - 1 / s) * 255); return `rgb(${v},${v},${v})`; });
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 뒷면 / 옆면: 종이색 × 음영
+  function backStrip({ i, pts }) {
+    const c = pf.c[i];
+    const e = T.sc * (pf.X[i] - p.db[i] * c);
+    // 조명: 띠마다 단색으로 칠하면 각진 면처럼 보이므로, 두 경계의 밝기 사이를 접히는 방향으로 그라데이션 처리
+    const sg = c < 0 ? -1 : 1, s0 = shadeAt(i, sg), s1 = shadeAt(i + 1, sg);
+    const g0x = Ap.x + mx * T.sc * pf.X[i], g0y = Ap.y + my * T.sc * pf.X[i];
+    const g1x = Ap.x + mx * T.sc * pf.X[i + 1], g1y = Ap.y + my * T.sc * pf.X[i + 1];
+    const grad = paint => {
+      if (Math.hypot(g1x - g0x, g1y - g0y) < 0.5) return paint((s0 + s1) / 2);
+      const g = ctx.createLinearGradient(g0x, g0y, g1x, g1y);
+      g.addColorStop(0, paint(s0)); g.addColorStop(1, paint(s1));
+      return g;
+    };
+    let cx = 0, cy = 0; for (const o of pts) { cx += o.x; cy += o.y; } cx /= pts.length; cy /= pts.length;
+    const col = colorAt(cx, cy);
+    const fill = grad(s => {
+      const m = s * 0.99;
+      return `rgb(${clamp(col[0] * m, 0, 255) | 0},${clamp(col[1] * m, 0, 255) | 0},${clamp(col[2] * m, 0, 255) | 0})`;
+    });
+    ctx.beginPath(); path(pts);
+    ctx.fillStyle = fill; ctx.fill();
+    // 띠 사이 안티앨리어싱 틈 메우기
+    ctx.strokeStyle = fill; ctx.lineWidth = 0.9; ctx.lineJoin = 'round'; ctx.stroke();
+    // 뒷면 요철: 화면에 고정하지 않고 플랩 면에 붙여서, 기울어진 만큼 접히는 방향으로 눌려 보이게 함
+    // (앞면 매핑과 같은 식에서 배율만 |cosφ|로 바꿔 무늬가 뒤집히지 않게 함)
+    if (toothPat && toothPat.setTransform && window.DOMMatrix) {
+      const k = Math.max(0.12, Math.abs(c)) - 1;
+      toothPat.setTransform(new DOMMatrix([1 + k * mx * mx, k * mx * my, k * mx * my, 1 + k * my * my,
+        -k * mx * md + e * mx, -k * my * md + e * my]).multiply(new DOMMatrix([1 / DPR, 0, 0, 1 / DPR, 0, 0])));
+      ctx.save();
+      // 빛을 덜 받는 면일수록 요철의 명암도 약해짐
+      const bs = (col[0] + col[1] + col[2]) / 765;
+      ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = toothAlphaAt(bs, bs * (s0 + s1) / 2);
+      ctx.fillStyle = toothPat; ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+/* 띠 i에 속한 찢긴 가장자리: 펼쳐지는 초반엔 어두운 균열, 접히면서 단면의 흰 섬유가 드러남 */
+function drawStripEdges(p, pf, T, i, k) {
+  const segs = p.edges[i];
+  if (!segs.length) return;
+  const fold = pf.fold;
+  const lines = segs.map(g => ({ a: mapLocal(p, pf, T, i, g.s0, g.d0), b: mapLocal(p, pf, T, i, g.s1, g.d1), on: g.on, w: g.w }));
+  const strokeAll = list => {
+    ctx.beginPath();
+    for (const l of list) { ctx.moveTo(l.a.x, l.a.y); ctx.lineTo(l.b.x, l.b.y); }
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  if (fold < 1) { ctx.strokeStyle = `rgba(28,28,30,${0.45 * (1 - fold)})`; ctx.lineWidth = 0.9; strokeAll(lines); }
+  // 흰 속심이 맞닿은 이웃 조각 쪽에 드러난 변: 종이 두께만큼의 옅은 선만 보임
+  const faint = lines.filter(l => !l.on);
+  if (faint.length) { ctx.strokeStyle = rgba(CORE_RGB, 0.3 * fold); ctx.lineWidth = 0.55 * k; strokeAll(faint); }
+  // 단면 섬유: 굵기를 4단계로 나눠 같은 굵기끼리 한 번에 그림 (겹침으로 진해지는 것 방지).
+  // 번지는 빛은 띠마다 그려도 가볍도록 shadowBlur 대신 조금 넓고 옅은 선으로 표현
+  const buckets = [[], [], [], []];
+  for (const l of lines) if (l.on) buckets[Math.min(3, Math.floor(l.w / 0.8))].push(l);
+  buckets.forEach((list, bi) => {
+    if (!list.length) return;
+    const lw = (bi + 0.5) * 0.8 * k;
+    ctx.strokeStyle = rgba(CORE_RGB, 0.28 * fold); ctx.lineWidth = lw + 1.4; strokeAll(list);
+    ctx.strokeStyle = rgba(CORE_RGB, 0.92 * fold); ctx.lineWidth = lw; strokeAll(list);
+  });
+  ctx.restore();
+}
+
+function render() {
+  needRender = false;
+  if (!paper || !paper.width || !paper.height) return;   // 창 크기가 0일 때(숨겨진 iframe 등)
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(paper, 0, 0);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const S = holes.map(stateOf);
+
+  for (const st of S) if (st.open) drawRelief(st);
+  for (const st of S) if (st.dent) drawDent(st.h.cx, st.h.cy, st.h.R, 1, st.h);
+  for (const t of transients) drawDent(t.x, t.y, t.R, t.amt, null);
+
+  // 찢긴 단면의 섬유 띠: 가장자리 선과 바깥쪽 들쭉날쭉한 선 사이를 단면 색으로 채움
+  // (구멍을 뚫기 전에 그림 → 종이 쪽만 남음)
+  // 바깥 띠는 옅고 보송하게, 가장자리에 가까운 안쪽 띠는 밝고 촘촘하게
+  ctx.save();
+  ctx.lineJoin = 'round';
+  const bandPass = (key, alpha, blur) => {
+    ctx.fillStyle = rgba(CORE_RGB, alpha);
+    ctx.shadowColor = rgba(CORE_RGB, alpha * 0.8); ctx.shadowBlur = blur * DPR;
+    for (const st of S) if (st.open) {
+      st.torn.forEach((l, li) => {
+        const b = st.bands[li][key];
+        ctx.beginPath(); ctx.moveTo(l[0].x, l[0].y);
+        for (let i = 1; i < l.length; i++) ctx.lineTo(l[i].x, l[i].y);
+        for (let i = b.length - 1; i >= 0; i--) ctx.lineTo(b[i].x, b[i].y);
+        ctx.closePath(); ctx.fill();
+      });
+    }
+  };
+  bandPass('outer', 0.5, 1.4);
+  bandPass('inner', 0.95, 0.6);
+  ctx.restore();
+
+  // 구멍 뚫기
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillStyle = '#000';
+  for (const st of S) if (st.open) { ctx.beginPath(); path(st.boundary); ctx.fill(); }
+  ctx.globalCompositeOperation = 'source-over';
+
+  for (const st of S) if (st.open) innerShadow(st.boundary);
+  for (const st of S) if (st.open && st.T.sc > 0.45) drawHairs(st);
+  for (const st of S) if (st.open) st.geo = st.h.petals.map((p, i) => petalStrips(st, p, st.pf[i]));
+  for (const st of S) if (st.open) st.h.petals.forEach((p, i) => drawPetalShadow(st, p, st.geo[i]));
+  for (const st of S) if (st.open) st.h.petals.forEach((p, i) => drawPetal(st, p, st.pf[i], st.geo[i]));
+}
+
+/* ---------------- 스톱모션 타이머 ---------------- */
+let rafOn = false;
+function kick() { if (!rafOn) { rafOn = true; requestAnimationFrame(tick); } }
+// 클릭할 때마다 바로 그리면, 같은 프레임에 스톱모션 진행으로 또 그리게 되어 한 프레임에 여러 번 그림.
+// 그래서 다시 그려야 한다는 표시만 하고 다음 프레임에 한 번만 그림
+let needRender = false;
+function requestRender() { needRender = true; kick(); }
+function camera(on) {
+  if (on) {
+    stage.style.transform = `translate3d(${rnd(-0.7, 0.7).toFixed(2)}px,${rnd(-0.7, 0.7).toFixed(2)}px,0)`;
+    flicker.style.opacity = rnd(0, 0.035).toFixed(3);
+  } else { stage.style.transform = ''; flicker.style.opacity = 0; }
+}
+function zeroJ(h) { boil(h, 0); }
+
+// 모든 구멍의 스톱모션 칸을 같은 12fps 박자에 맞춰 넘김.
+// 구멍마다 칸을 따로 넘기면, 연달아 뚫을 때 거의 매 프레임 모든 구멍을 다시 그리게 되어 GPU가 밀리고 프레임이 떨어짐.
+// 같은 박자에 맞추면 여러 구멍이 한 번에 함께 넘어가므로 다시 그리는 횟수가 1초에 12번 정도로 줄어듦
+const BEAT = 1000 / 12;
+const onBeat = t => Math.round(t / BEAT) * BEAT;   // 가장 가까운 박자 시각
+// 다음 칸으로 넘어갈 시각: 원래 시간표(h.at)는 FRAMES의 t대로 쌓고, 실제로 넘어가는 시각만 가장 가까운 박자로 맞춤.
+// 그래서 110·100·120ms처럼 박자와 맞지 않는 길이도 반올림 오차가 쌓이지 않고 평균적으로 원래 길이를 따름.
+// 칸 사이는 최소 한 박자를 띄우고, 탭이 가려져 오래 멈췄다가 돌아왔으면 지금부터 다시 셈
+function scheduleStep(h, now) {
+  h.at = Math.max(h.at, now - BEAT) + FRAMES[h.fi].t;
+  h.next = onBeat(Math.max(h.at, h.next + BEAT));
+}
+
+function tick(now) {
+  let changed = false, active = false;
+  for (let i = holes.length - 1; i >= 0; i--) {
+    const h = holes[i];
+    if (h.mode === 'done') continue;
+    active = true;
+    if (now < h.next) continue;
+    changed = true;
+    if (h.mode === 'open') {
+      h.fi++;
+      if (h.fi >= FRAMES.length - 1) { h.fi = FRAMES.length - 1; h.mode = 'done'; zeroJ(h); }
+      else { scheduleStep(h, now); boil(h, 1); }
+    } else if (h.mode === 'close') {
+      h.fi -= (h.fi > 6 ? 2 : 1);
+      if (h.fi < 0) { h.el.remove(); holes.splice(i, 1); }
+      else { h.next = now + CLOSE_STEP; boil(h, 1); }
+    }
+  }
+  for (let i = transients.length - 1; i >= 0; i--) {
+    const t = transients[i];
+    if (now >= t.next) {
+      t.amt -= 0.4; t.next = onBeat(now + BEAT); changed = true;
+      if (t.amt <= 0) transients.splice(i, 1);
+    }
+    active = true;
+  }
+  if (changed) camera(active);           // 화면 흔들림은 스톱모션 프레임이 넘어갈 때만 바꿈
+  if (changed || needRender) render();
+  if (active) requestAnimationFrame(tick);
+  else { rafOn = false; camera(false); }
+}
+
+/* ---------------- 상호작용 ---------------- */
+function baseR() {
+  const lo = Math.min(CONFIG.minHole, CONFIG.maxHole), hi = Math.max(CONFIG.minHole, CONFIG.maxHole);
+  return clamp(Math.min(W, H) * CONFIG.holeScale, lo, hi);
+}
+
+function tryTear(x, y, forcedItem) {
+  if (!paper) return;
+  const base = baseR();
+  let R = base * rnd(0.92, 1.08);
+  for (const h of holes) {
+    if (h.mode === 'close') continue;
+    const d = Math.hypot(x - h.cx, y - h.cy);
+    if (d < h.R * 0.95) return;   // 이미 뚫린 구멍 안
+    R = Math.min(R, (d - 1.45 * h.R) / 0.9, (d - 0.9 * h.R) / 1.45);
+  }
+  const now = performance.now();
+  if (R < base * 0.55) {          // 너무 가까우면 '꾹' 눌리기만
+    transients.push({ x, y, R: base * 0.7, amt: 1, next: onBeat(now + BEAT) });
+    sfxPoke(); requestRender();
+    return;
+  }
+  const h = makeHole(x, y, R);
+  // 눌린 장면은 클릭하자마자 보여 주고, 다음 칸부터 박자에 맞춰 넘어감
+  h.fi = 0; h.mode = 'open'; h.at = now + FRAMES[0].t; h.next = onBeat(h.at); boil(h, 1);
+  if (REDUCED) { h.fi = FRAMES.length - 1; h.mode = 'done'; zeroJ(h); }
+  requestRelief(h);
+
+  const item = forcedItem || pickItem();
+  const el = createReveal(item, h);
+  under.insertBefore(el, underFx);
+  h.el = el;
+  h.itemId = item ? item.id : null;
+  h.itemKey = item ? revealKey(item) : '';
+
+  holes.push(h);
+  sfxTear(1);
+  requestRender();
+}
+
+function resetAll() {
+  const now = performance.now();
+  let any = false;
+  for (const h of holes) { if (h.mode !== 'close') { h.mode = 'close'; h.next = now; any = true; } }
+  restartOrder();   // 다시 붙이면 첫 항목(또는 새로 섞은 순서)부터
+  if (any) { sfxTear(0.45); kick(); }
+}
+
+/* 편집기의 '미리보기': 기존 구멍을 닫고 지정한 항목으로 구멍 하나를 뚫습니다 */
+function previewItem(id, x, y) {
+  const it = CONTENT.items.find(i => i.id === id);
+  if (!it) return false;
+  resetAll();
+  tryTear(x, y, it);
+  return true;
+}
+
+cv.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  const r = cv.getBoundingClientRect();
+  tryTear(e.clientX - r.left, e.clientY - r.top);
+});
+document.getElementById('btnReset').addEventListener('click', resetAll);
+const btnSound = document.getElementById('btnSound');
+let soundOn = CONFIG.sound;
+function syncSoundBtn() { btnSound.textContent = soundOn ? '소리 켜짐' : '소리 꺼짐'; btnSound.setAttribute('aria-pressed', String(soundOn)); }
+btnSound.addEventListener('click', () => { soundOn = !soundOn; syncSoundBtn(); });
+syncSoundBtn();
+
+/* 설정 창이나 저장된 값으로 동작 설정을 바꿉니다. 숫자는 허용 범위 안으로 잘라서 씁니다. */
+function applyConfig(patch) {
+  const p = patch && typeof patch === 'object' ? patch : {};
+  for (const k in CONFIG_LIMITS) {
+    const v = Number(p[k]);
+    if (p[k] != null && p[k] !== '' && Number.isFinite(v)) CONFIG[k] = clamp(v, CONFIG_LIMITS[k][0], CONFIG_LIMITS[k][1]);
+  }
+  if (typeof p.sound === 'boolean' && p.sound !== CONFIG.sound) { CONFIG.sound = soundOn = p.sound; syncSoundBtn(); }
+  return CONFIG;
+}
+
+// e.key 는 한글 입력 상태에서 'ㄸ'·'Process' 등으로 바뀌므로, 자판 위치(e.code)로 판별
+const isKey = (e, letter) => e.code === 'Key' + letter || e.key === letter || e.key === letter.toLowerCase();
+window.addEventListener('keydown', e => {
+  const t = e.target;
+  if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;  // 입력 중에는 단축키 무시
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.shiftKey && isKey(e, 'E')) { e.preventDefault(); toggleEditor(); return; }
+  if (isKey(e, 'R')) resetAll();
+});
+
+let rzT = 0;
+window.addEventListener('resize', () => { clearTimeout(rzT); rzT = setTimeout(() => { buildPaper(); render(); }, 80); });
+
+/* ---------------- 사운드 (Web Audio로 합성) ---------------- */
+let AC = null, NOISE = null;
+function audio() {
+  if (!AC) {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return null;
+    AC = new C();
+    const len = AC.sampleRate * 2;
+    NOISE = AC.createBuffer(1, len, AC.sampleRate);
+    const d = NOISE.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  }
+  if (AC.state === 'suspended') AC.resume();
+  return AC;
+}
+function grain(a, out, t, dur, amp, freq, q) {
+  const s = a.createBufferSource(); s.buffer = NOISE;
+  const bp = a.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = freq; bp.Q.value = q;
+  const g = a.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.linearRampToValueAtTime(amp, t + 0.0015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  s.connect(bp); bp.connect(g); g.connect(out);
+  s.start(t, Math.random() * 1.5, dur + 0.02);
+}
+function tearPattern(a, out, t0) {
+  // 눌리며 뚫리는 '퍽'
+  grain(a, out, t0, 0.09, 0.55, 500, 0.6);
+  // 찢어지는 '지지직' — 스톱모션 프레임마다 뭉쳐서
+  let t = t0 + FRAMES[0].t / 1000;
+  for (let f = 1; f < 8; f++) {
+    const n = 5 + Math.floor(Math.random() * 7);
+    for (let i = 0; i < n; i++) {
+      grain(a, out, t + Math.random() * 0.07, rnd(0.004, 0.03), rnd(0.12, 0.5) * (f < 6 ? 1 : 0.5), rnd(1400, 6000), rnd(0.7, 2.2));
+    }
+    t += 0.083;
+  }
+}
+/* 찢는 소리 하나는 알갱이 수십 개(오디오 노드 200개 안팎)로 되어 있어서, 클릭마다 합성하면 메인 스레드에서 4ms쯤 걸림.
+   처음 찢을 때 서로 다른 소리 몇 개를 쉬는 시간에 미리 녹음해 두고(OfflineAudioContext), 그다음부터는 골라서 재생만 함 */
+const TEAR_TAKES = 6;
+const tearTakes = [];
+let tearBaking = false, lastTake = -1;
+function bakeTearTakes() {
+  if (tearBaking || !AC || !window.OfflineAudioContext) return;
+  tearBaking = true;
+  const sr = AC.sampleRate, len = Math.ceil(sr * (0.005 + FRAMES[0].t / 1000 + 7 * 0.083 + 0.12));
+  const idle = window.requestIdleCallback || (cb => setTimeout(cb, 50));
+  const next = () => {
+    if (tearTakes.length >= TEAR_TAKES) return;
+    let oc;
+    try { oc = new OfflineAudioContext(1, len, sr); } catch (e) { return; }
+    tearPattern(oc, oc.destination, 0.005);
+    oc.startRendering().then(buf => { tearTakes.push(buf); idle(next); }, () => {});
+  };
+  idle(next);
+}
+function sfxTear(intensity) {
+  if (!soundOn) return;
+  const a = audio(); if (!a) return;
+  const out = a.createGain(); out.gain.value = 0.85 * intensity; out.connect(a.destination);
+  if (tearTakes.length > 1) {
+    let k = Math.floor(Math.random() * tearTakes.length);
+    if (k === lastTake) k = (k + 1) % tearTakes.length;   // 같은 소리가 연달아 나오지 않게
+    lastTake = k;
+    const s = a.createBufferSource(); s.buffer = tearTakes[k]; s.connect(out); s.start(a.currentTime);
+    return;
+  }
+  tearPattern(a, out, a.currentTime + 0.005);
+  bakeTearTakes();
+}
+function sfxPoke() {
+  if (!soundOn) return;
+  const a = audio(); if (!a) return;
+  const out = a.createGain(); out.gain.value = 0.6; out.connect(a.destination);
+  grain(a, out, a.currentTime + 0.005, 0.07, 0.4, 420, 0.7);
+}
+
+/* ---------------- 편집기 (editor.js, 필요할 때만 불러옴) ---------------- */
+let editorP = null;
+function loadEditor() {
+  if (!editorP) editorP = loadScript(`editor.js?v=${Date.now()}`).then(() => window.paperEditor || null, () => {
+    editorP = null;
+    console.warn('[PaperPunch] editor.js 를 불러오지 못했습니다.');
+    return null;
+  });
+  return editorP;
+}
+function toggleEditor() { loadEditor().then(ed => ed && ed.toggle()); }
+
+// 편집기·디버그·임베드용
+window.paperTear = {
+  tear: (x, y) => tryTear(x, y),
+  reset: resetAll,
+  config: CONFIG,
+  configDefaults: CONFIG_DEFAULTS,
+  configLimits: CONFIG_LIMITS,
+  applyConfig,
+  holeSize: () => baseR(),
+  holeSizeRaw: () => Math.min(W, H) * CONFIG.holeScale,   // 최소·최대 반지름으로 자르기 전 값
+  store,
+  get content() { return CONTENT; },
+  get baseContent() { return baseContent; },
+  get setName() { return setName; },
+  get source() { return setSource; },
+  themeDefaults: THEME_DEFAULTS,
+  normalize: normalizeContent,
+  apply: applyContent,
+  preview: previewItem,
+  loadScript,
+};
+
+/* ---------------- 시작 ---------------- */
+async function boot() {
+  const q = new URLSearchParams(location.search);
+  const req = q.get('set') || 'default';
+  setName = SET_NAME_RE.test(req) ? req : 'default';
+  if (setName !== req) console.warn(`[PaperPunch] 세트 이름 "${req}" 은(는) 쓸 수 없어서 default 를 사용합니다.`);
+
+  // 설정 창에서 저장한 값 (콘텐츠 파일과 동시에 읽음). 저장소를 쓸 수 없는 환경이면 파일 내용만 씀
+  const saved = k => Promise.race([
+    store.get(k).catch(() => null),
+    new Promise(r => setTimeout(r, 1500, null)),
+  ]);
+  const savedP = Promise.all([saved('set:' + setName), saved('config')]);
+
+  let raw = await loadSet(setName);
+  if (raw) setSource = `content/${setName}.js`;
+  else if (setName !== 'default') {
+    console.warn(`[PaperPunch] content/${setName}.js 를 불러오지 못해 기본 세트를 사용합니다.`);
+    raw = await loadSet('default');
+    if (raw) setSource = 'content/default.js';
+  }
+  baseContent = normalizeContent(raw || FALLBACK_CONTENT, true);
+
+  const [draftRec, savedConfig] = await savedP;
+  if (savedConfig) applyConfig(savedConfig);
+  if (draftRec && draftRec.content) {
+    applyContent(draftRec.content);
+    console.info(`[PaperPunch] 설정 창에서 저장한 콘텐츠를 적용했습니다. ${setSource} 내용으로 돌아가려면 Shift+E → '되돌리기'를 누르세요.`);
+  } else {
+    applyContent(baseContent);
+  }
+
+  buildPaper(); render();
+  // 첫 구멍을 뚫기 전에 워커를 미리 띄워 둠 (워커 시작 시간이 첫 구멍의 계산 시간에 더해지지 않게)
+  (window.requestIdleCallback || setTimeout)(() => reliefWorker());
+  const fontsReady = (document.fonts && document.fonts.ready) ? document.fonts.ready : Promise.resolve();
+  Promise.race([fontsReady, new Promise(r => setTimeout(r, 1500))]).then(() => { buildPaper(); render(); });
+
+  if (q.has('edit')) loadEditor().then(ed => ed && ed.open());   // 예전 주소(?edit) 호환. 평소에는 Shift+E
+}
+boot();
+})();
+</script>
+</body>
+</html>
