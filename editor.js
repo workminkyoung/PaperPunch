@@ -6,7 +6,9 @@
      · 콘텐츠(문구·이미지·색): 세트별 초안 ('set:<세트 이름>')
      · 동작(구멍 크기·소리): 모든 세트 공통 ('config', 기본값과 다른 값만)
    - "내보내기"로 content/<세트 이름>.js 파일을 만들면 다른 기기에서도 그대로 쓸 수 있습니다.
-     추가한 이미지 파일은 크기를 줄여서(긴 변 800px) 내보내는 파일 안에 함께 들어갑니다.
+     추가한 이미지 파일은 크기를 줄여서(긴 변 800px, 배경 이미지는 2400px) 내보내는 파일 안에 함께 들어갑니다.
+   - '구멍 속 표현'을 '배경 이미지 한 장'으로 바꾸면 항목 카드에서 이미지·구멍 배경색 칸을 숨깁니다.
+     값은 지우지 않으므로 '항목마다'로 되돌리면 그대로 다시 쓰입니다.
    ========================================================= */
 (() => {
 'use strict';
@@ -14,6 +16,7 @@ const PT = window.paperTear;
 if (!PT || window.paperEditor) return;
 
 const MAX_IMG = 800;                          // 내장 이미지의 긴 변 최대 크기(px)
+const MAX_BACKDROP = 2400;                    // 배경 이미지는 화면 전체에 깔리므로 더 크게 보관
 const NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 const DRAFT_KEY = 'set:' + PT.setName;
 const CONFIG_KEY = 'config';
@@ -31,6 +34,7 @@ const newItem = p => Object.assign(
   { id: 'i' + Math.random().toString(36).slice(2, 10), text: '', sub: '', image: '', alt: '', fit: 'cover', bg: '' }, p);
 const hasText = it => !!(it.text.trim() || it.sub.trim());
 const hasContent = it => hasText(it) || !!it.image;
+const shared = () => draft.reveal === 'backdrop';   // 배경 이미지 한 장 방식
 const isData = s => /^data:/i.test(s);
 const kb = s => Math.max(1, Math.round(s.length * 0.75 / 1024));
 const baseName = n => n.replace(/\.[^.]+$/, '');
@@ -112,8 +116,8 @@ style.textContent = `
 #pp-editor .pe-check{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#6e6e73;cursor:pointer;width:max-content}
 #pp-editor .pe-check input{margin:0;width:15px;height:15px;accent-color:#1d1d1f;cursor:pointer}
 #pp-editor .pe-hint.err{color:#d93025}
-#pp-editor .pe-add{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-#pp-editor .pe-add button{padding:9px 10px}
+#pp-editor .pe-add{display:flex;gap:8px}
+#pp-editor .pe-add button{flex:1 1 0;min-width:0;padding:9px 10px}
 #pp-editor .pe-foot{display:grid;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid rgba(0,0,0,.08)}
 #pp-editor .pe-status{font-size:12px;color:#6e6e73;min-height:1.4em}
 #pp-editor .pe-status.err{color:#d93025}
@@ -167,6 +171,22 @@ panel.innerHTML = `
           <option value="random">무작위</option>
         </select>
       </label>
+      <label class="pe-field"><span>구멍 속 표현</span>
+        <select name="reveal">
+          <option value="item">항목마다 (구멍마다 항목의 이미지·배경색)</option>
+          <option value="backdrop">배경 이미지 한 장 (뚫은 자리에 보임)</option>
+        </select>
+      </label>
+      <div class="pe-field" data-role="backdrop-field"><span>배경 이미지</span>
+        <div class="pe-row">
+          <div class="pe-thumb" data-role="backdrop-thumb"></div>
+          <input name="backdrop" spellcheck="false" autocomplete="off" aria-label="배경 이미지 경로 또는 URL">
+          <button type="button" data-act="pick-backdrop">파일 선택</button>
+          <button type="button" class="pe-icon" data-act="clear-backdrop" aria-label="배경 이미지 제거">✕</button>
+        </div>
+        <div class="pe-hint">종이 뒤에 화면을 가득 채우도록 깔리고, 뚫은 자리마다 그 위치의 배경이 보입니다.
+          구멍 속 문구는 이미지 위에 흰 글자로 겹쳐지며, 항목의 이미지와 구멍 배경색은 쓰지 않습니다.</div>
+      </div>
       <label class="pe-field"><span>글자 표현</span>
         <select name="text">
           <option value="deboss">음각 (종이에 눌러 찍은 느낌)</option>
@@ -178,11 +198,11 @@ panel.innerHTML = `
       </div>
     </section>
     <section class="pe-sec">
-      <div class="pe-sec-head"><strong>항목 <span data-role="count"></span>개</strong><span class="pe-hint">이미지 파일을 끌어다 놓아도 됩니다</span></div>
+      <div class="pe-sec-head"><strong>항목 <span data-role="count"></span>개</strong><span class="pe-hint" data-role="items-hint"></span></div>
       <ol class="pe-items" data-role="items"></ol>
       <div class="pe-add">
         <button type="button" data-act="add-text">+ 문구 항목</button>
-        <button type="button" data-act="add-image">+ 이미지 항목</button>
+        <button type="button" data-act="add-image" data-role="add-image">+ 이미지 항목</button>
       </div>
     </section>
   </div>
@@ -195,7 +215,8 @@ panel.innerHTML = `
     </div>
   </footer>
   <input type="file" hidden data-role="import-file" accept=".js,.json,application/json,text/javascript">
-  <input type="file" hidden data-role="image-file" accept="image/*" multiple>`;
+  <input type="file" hidden data-role="image-file" accept="image/*" multiple>
+  <input type="file" hidden data-role="backdrop-file" accept="image/*">`;
 
 const ITEM_HTML = `
   <div class="pe-item-head">
@@ -210,7 +231,7 @@ const ITEM_HTML = `
   </div>
   <label class="pe-field"><span>문구</span><textarea data-k="text" rows="2" placeholder="Enter로 줄바꿈"></textarea></label>
   <label class="pe-field"><span>보조 문구</span><input data-k="sub" autocomplete="off"></label>
-  <div class="pe-field"><span>이미지</span>
+  <div class="pe-field" data-role="img-field"><span>이미지</span>
     <div class="pe-row">
       <input data-k="image" spellcheck="false" autocomplete="off" aria-label="이미지 경로 또는 URL">
       <button type="button" data-act="pick">파일 선택</button>
@@ -223,7 +244,7 @@ const ITEM_HTML = `
     </label>
     <label class="pe-field"><span>대체 텍스트</span><input data-k="alt" autocomplete="off"></label>
   </div>
-  <div class="pe-field"><span>구멍 배경색</span>
+  <div class="pe-field" data-role="bg-field"><span>구멍 배경색</span>
     <div class="pe-row">
       <input type="color" data-k="bg" aria-label="구멍 배경색">
       <button type="button" data-act="clear-bg">없음</button>
@@ -235,6 +256,7 @@ const countEl = $(panel, '[data-role="count"]');
 const statusEl = $(panel, '[data-role="status"]');
 const importIn = $(panel, '[data-role="import-file"]');
 const imageIn = $(panel, '[data-role="image-file"]');
+const backdropIn = $(panel, '[data-role="backdrop-file"]');
 const metaIn = name => $(panel, `[name="${name}"]`);
 
 const toggleBtn = document.createElement('button');
@@ -252,6 +274,7 @@ function setStatus(msg, err) {
 
 /* ---------------- 그리기 ---------------- */
 function kindOf(it) {
+  if (shared()) return hasText(it) ? '문구 (배경 이미지 위에 겹침)' : '문구 없음 (배경만 보임)';
   if (it.image && hasText(it)) return it.fit === 'contain' ? '이미지 + 문구 (위아래 배치)' : '이미지 + 문구 (겹쳐 배치)';
   if (it.image) return it.fit === 'contain' ? '이미지 (전체 보이기)' : '이미지 (구멍 채우기)';
   return hasText(it) ? '문구' : '비어 있음 (재생할 때 건너뜀)';
@@ -286,14 +309,17 @@ function syncCard(li, it, i = Array.prototype.indexOf.call(list.children, li)) {
   $(li, '[data-act="down"]').disabled = i >= n - 1;
   $(li, '[data-act="preview"]').disabled = !hasContent(it);
   $(li, '[data-act="clear-image"]').disabled = !it.image;
-  $(li, '[data-role="img-opts"]').hidden = !it.image;
+  // 배경 이미지 한 장 방식에서는 항목의 이미지·배경색을 쓰지 않으므로 칸을 숨김 (값은 그대로 둠)
+  $(li, '[data-role="img-field"]').hidden = shared();
+  $(li, '[data-role="bg-field"]').hidden = shared();
+  $(li, '[data-role="img-opts"]').hidden = !it.image || shared();
   $(li, '[data-k="image"]').placeholder = isData(it.image)
     ? `파일에 내장된 이미지 (${kb(it.image)} KB)` : 'images/photo.jpg 또는 URL';
   const bg = $(li, '[data-k="bg"]');
   if (document.activeElement !== bg) bg.value = toHex(it.bg, '#ffffff');
   bg.classList.toggle('is-empty', !it.bg);
   $(li, '[data-act="clear-bg"]').disabled = !it.bg;
-  syncThumb($(li, '[data-role="thumb"]'), it);
+  syncThumb($(li, '[data-role="thumb"]'), shared() ? { ...it, image: '' } : it);
 }
 
 function itemCard(it, i) {
@@ -328,9 +354,20 @@ function syncMeta(full) {
     metaIn('title').value = draft.title;
     metaIn('subtitle').value = draft.subtitle;
     metaIn('order').value = draft.order;
+    metaIn('reveal').value = draft.reveal;
+    metaIn('backdrop').value = isData(draft.backdrop) ? '' : draft.backdrop;
     metaIn('text').value = draft.theme.text || 'deboss';
   }
   name.classList.toggle('invalid', !NAME_RE.test(exportName));
+  const sh = shared();
+  $(panel, '[data-role="backdrop-field"]').hidden = !sh;
+  metaIn('backdrop').placeholder = isData(draft.backdrop)
+    ? `파일에 내장된 이미지 (${kb(draft.backdrop)} KB)` : 'images/background.jpg 또는 URL';
+  $(panel, '[data-act="clear-backdrop"]').disabled = !draft.backdrop;
+  syncThumb($(panel, '[data-role="backdrop-thumb"]'), { image: draft.backdrop, text: '', sub: '' });
+  $(panel, '[data-role="add-image"]').hidden = sh;
+  $(panel, '[data-role="items-hint"]').textContent = sh
+    ? '이미지 파일을 끌어다 놓으면 배경 이미지가 됩니다' : '이미지 파일을 끌어다 놓아도 됩니다';
   for (const chip of panel.querySelectorAll('.pe-color')) {
     const k = chip.dataset.k, v = draft.theme[k], inp = $(chip, 'input');
     if (full || document.activeElement !== inp) inp.value = toHex(v, toHex(PT.themeDefaults[k], '#000000'));
@@ -476,12 +513,12 @@ function loadImage(file) {
     im.src = url;
   });
 }
-async function fileToSrc(file) {
+async function fileToSrc(file, max = MAX_IMG) {
   if (/svg|gif/i.test(file.type)) return readDataURL(file);     // 벡터·움직이는 이미지는 원본 유지
   let src;
   try { src = await createImageBitmap(file); } catch (_) { src = await loadImage(file); }
   const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
-  const k = Math.min(1, MAX_IMG / Math.max(w, h));
+  const k = Math.min(1, max / Math.max(w, h));
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(h * k));
   const g = cv.getContext('2d');
@@ -515,9 +552,27 @@ async function filesToItems(files, targetId) {
   else setStatus(`이미지 ${count}개를 넣었습니다. 내보내면 이미지도 파일 안에 함께 저장됩니다.`);
 }
 
+/* 배경 이미지 (배경 이미지 한 장 방식) */
+function setBackdrop(src) {
+  draft.backdrop = src;
+  metaIn('backdrop').value = isData(src) ? '' : src;
+  syncMeta();
+  changed();
+}
+async function fileToBackdrop(files) {
+  const f = Array.from(files).find(x => /^image\//.test(x.type));
+  if (!f) { setStatus('이미지 파일만 배경으로 쓸 수 있습니다.', true); return; }
+  setStatus('배경 이미지를 처리하는 중…');
+  try { setBackdrop(await fileToSrc(f, MAX_BACKDROP)); }
+  catch (_) { setStatus(`읽지 못한 파일: ${f.name}`, true); return; }
+  setStatus('배경 이미지를 넣었습니다. 내보내면 이미지도 파일 안에 함께 저장됩니다.');
+}
+
 /* ---------------- 내보내기 / 불러오기 / 되돌리기 ---------------- */
 function cleanContent() {
   const out = { title: draft.title, subtitle: draft.subtitle, order: draft.order };
+  if (draft.reveal === 'backdrop') out.reveal = 'backdrop';
+  if (draft.backdrop) out.backdrop = draft.backdrop;
   const theme = {};
   for (const k of ['paper', 'bg', 'ink', 'inkSub', 'text']) if (draft.theme[k]) theme[k] = draft.theme[k];
   if (Object.keys(theme).length) out.theme = theme;
@@ -551,7 +606,7 @@ async function exportSet() {
     metaIn('name').focus();
     return;
   }
-  if (!draft.items.some(hasContent)) { setStatus('내보낼 항목이 없습니다.', true); return; }
+  if (!draft.items.some(hasContent) && !(shared() && draft.backdrop)) { setStatus('내보낼 항목이 없습니다.', true); return; }
   const name = exportName;
   const blob = new Blob([fileText(name)], { type: 'text/javascript;charset=utf-8' });
   if (window.showSaveFilePicker) {
@@ -632,6 +687,8 @@ panel.addEventListener('input', e => {
   if (t.name && t.name in PT.config) { setConfig({ [t.name]: t.type === 'checkbox' ? t.checked : t.value }); return; }
   if (t.name === 'name') { exportName = t.value.trim(); syncMeta(); saveSoon(); return; }
   if (t.name === 'title' || t.name === 'subtitle' || t.name === 'order') draft[t.name] = t.value;
+  else if (t.name === 'reveal') { draft.reveal = t.value; renderItems(); }   // 항목 카드의 이미지·배경색 칸을 숨기거나 다시 보임
+  else if (t.name === 'backdrop') draft.backdrop = t.value.trim();
   else if (t.name === 'text') draft.theme.text = t.value;
   else if (t.type === 'color' && t.closest('.pe-color')) draft.theme[t.closest('.pe-color').dataset.k] = t.value;
   else return;
@@ -650,6 +707,8 @@ panel.addEventListener('click', e => {
     case 'pick': pickTarget = id; imageIn.click(); break;
     case 'clear-image': setFields(id, { image: '', alt: '' }); break;
     case 'clear-bg': setFields(id, { bg: '' }); break;
+    case 'pick-backdrop': backdropIn.click(); break;
+    case 'clear-backdrop': setBackdrop(''); break;
     case 'reset-color': draft.theme[b.closest('.pe-color').dataset.k] = ''; syncMeta(); changed(); break;
     case 'reset-config': resetConfig(); break;
     case 'up': move(id, -1); break;
@@ -683,13 +742,19 @@ imageIn.addEventListener('change', () => {
   imageIn.value = ''; pickTarget = null;
   if (files.length) filesToItems(files, target);
 });
+backdropIn.addEventListener('change', () => {
+  const files = Array.from(backdropIn.files);
+  backdropIn.value = '';
+  if (files.length) fileToBackdrop(files);
+});
 importIn.addEventListener('change', () => {
   const f = importIn.files[0];
   importIn.value = '';
   if (f) importFile(f);
 });
 
-/* 이미지 파일 끌어다 놓기: 항목 카드 위 → 그 항목의 이미지, 그 밖 → 새 항목 */
+/* 이미지 파일 끌어다 놓기: 항목 카드 위 → 그 항목의 이미지, 그 밖 → 새 항목
+   (배경 이미지 한 장 방식에서는 어디에 놓든 배경 이미지가 됨) */
 const hasFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
 let overCard = null;
 function markOver(li) {
@@ -702,7 +767,7 @@ window.addEventListener('dragover', e => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
-  markOver(e.target instanceof Element && !panel.hidden ? e.target.closest('.pe-item') : null);
+  markOver(e.target instanceof Element && !panel.hidden && !shared() ? e.target.closest('.pe-item') : null);
 });
 window.addEventListener('dragleave', e => { if (!e.relatedTarget) markOver(null); });
 window.addEventListener('drop', e => {
@@ -711,7 +776,8 @@ window.addEventListener('drop', e => {
   const li = overCard;
   markOver(null);
   open();
-  filesToItems(e.dataTransfer.files, li ? li.dataset.id : null);
+  if (shared()) fileToBackdrop(e.dataTransfer.files);
+  else filesToItems(e.dataTransfer.files, li ? li.dataset.id : null);
 });
 
 /* ---------------- 열기 / 닫기 ---------------- */
