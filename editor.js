@@ -1,0 +1,755 @@
+/* =========================================================
+   PaperPunch 설정 창
+   - 화면에서 Shift+E 를 누르면 불러옵니다. (예전 주소 paper-punch.html?edit 도 그대로 동작)
+   - 바꾼 값은 바로 화면에 반영되고, 이 브라우저(IndexedDB)에 자동 저장됩니다.
+     페이지를 다시 열면 paper-punch.html 이 저장된 값을 먼저 적용하므로 ?edit 없이도 유지됩니다.
+     · 콘텐츠(문구·이미지·색): 세트별 초안 ('set:<세트 이름>')
+     · 동작(구멍 크기·소리): 모든 세트 공통 ('config', 기본값과 다른 값만)
+   - "내보내기"로 content/<세트 이름>.js 파일을 만들면 다른 기기에서도 그대로 쓸 수 있습니다.
+     추가한 이미지 파일은 크기를 줄여서(긴 변 800px) 내보내는 파일 안에 함께 들어갑니다.
+   ========================================================= */
+(() => {
+'use strict';
+const PT = window.paperTear;
+if (!PT || window.paperEditor) return;
+
+const MAX_IMG = 800;                          // 내장 이미지의 긴 변 최대 크기(px)
+const NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
+const DRAFT_KEY = 'set:' + PT.setName;
+const CONFIG_KEY = 'config';
+const CONFIG_NUMS = ['holeScale', 'minHole', 'maxHole'];
+const store = PT.store;                       // paper-punch.html 과 같은 저장소 (시작할 때 저장된 값을 읽음)
+
+let draft = PT.normalize(PT.baseContent, true);
+let exportName = PT.setName;
+let pickTarget = null;                        // 파일 선택 창에서 고른 이미지를 넣을 항목 id
+let applyT = 0, saveT = 0, cfgT = 0;
+
+/* ---------------- 유틸 ---------------- */
+const $ = (root, sel) => root.querySelector(sel);
+const newItem = p => Object.assign(
+  { id: 'i' + Math.random().toString(36).slice(2, 10), text: '', sub: '', image: '', alt: '', fit: 'cover', bg: '' }, p);
+const hasText = it => !!(it.text.trim() || it.sub.trim());
+const hasContent = it => hasText(it) || !!it.image;
+const isData = s => /^data:/i.test(s);
+const kb = s => Math.max(1, Math.round(s.length * 0.75 / 1024));
+const baseName = n => n.replace(/\.[^.]+$/, '');
+const itemOf = id => draft.items.find(x => x.id === id);
+function when(t) {
+  const d = new Date(t), now = new Date();
+  const hm = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? hm : `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
+}
+const colorCtx = document.createElement('canvas').getContext('2d');
+function toHex(v, fallback) {
+  if (!v) return fallback;
+  colorCtx.fillStyle = '#000'; colorCtx.fillStyle = v;
+  return /^#[0-9a-f]{6}$/i.test(colorCtx.fillStyle) ? colorCtx.fillStyle : fallback;
+}
+
+/* ---------------- 스타일 ---------------- */
+const style = document.createElement('style');
+style.textContent = `
+#pp-editor{
+  position:fixed;top:0;right:0;bottom:0;width:384px;max-width:100vw;z-index:30;
+  display:flex;flex-direction:column;color:#1d1d1f;font-size:13px;line-height:1.4;
+  background:rgba(250,250,248,.95);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);
+  border-left:1px solid rgba(0,0,0,.08);box-shadow:-8px 0 32px rgba(0,0,0,.10);
+}
+#pp-editor[hidden],#pp-editor [hidden]{display:none!important}
+#pp-editor *{box-sizing:border-box}
+#pp-editor .pe-head{display:flex;align-items:center;justify-content:space-between;padding:14px 16px 8px}
+#pp-editor .pe-head strong{font-size:15px;letter-spacing:-.01em}
+#pp-editor .pe-scroll{flex:1;overflow-y:auto;padding:0 16px 16px;overscroll-behavior:contain}
+#pp-editor .pe-sec{display:grid;gap:10px;padding:12px 0;border-top:1px solid rgba(0,0,0,.07)}
+#pp-editor .pe-sec:first-child{border-top:0}
+#pp-editor .pe-sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+#pp-editor .pe-hint{color:#86868b;font-size:12px}
+#pp-editor .pe-field{display:grid;gap:4px;min-width:0}
+#pp-editor .pe-field>span{font-size:12px;font-weight:600;color:#6e6e73}
+#pp-editor input:not([type]),#pp-editor input[type=number],#pp-editor textarea,#pp-editor select{
+  width:100%;min-width:0;font:inherit;color:inherit;padding:7px 9px;border-radius:8px;
+  border:1px solid rgba(0,0,0,.12);background:#fff;outline:none;
+}
+#pp-editor textarea{resize:vertical;min-height:52px}
+#pp-editor input:focus,#pp-editor textarea:focus,#pp-editor select:focus{border-color:#4a6cf7;box-shadow:0 0 0 3px rgba(74,108,247,.18)}
+#pp-editor input.invalid{border-color:#d93025}
+#pp-editor button{
+  font:inherit;font-size:12px;font-weight:600;color:#222;white-space:nowrap;cursor:pointer;
+  padding:6px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.12);background:#fff;
+}
+#pp-editor button:hover:not(:disabled){background:#f1f1ef}
+#pp-editor button:disabled{opacity:.35;cursor:default}
+#pp-editor button:focus-visible{outline:2px solid #4a6cf7;outline-offset:1px}
+#pp-editor .pe-icon{padding:6px 8px;min-width:30px}
+#pp-editor .pe-primary{background:#1d1d1f;color:#fff;border-color:#1d1d1f}
+#pp-editor .pe-primary:hover:not(:disabled){background:#000}
+#pp-editor .pe-row{display:flex;gap:6px;align-items:center;min-width:0}
+#pp-editor .pe-row>input:not([type=color]){flex:1}
+#pp-editor input[type=color]{width:30px;height:26px;padding:0;border:0;background:none;cursor:pointer;flex:none}
+#pp-editor input[type=color].is-empty{opacity:.35}
+#pp-editor .pe-colors{display:flex;gap:6px;flex-wrap:wrap}
+#pp-editor .pe-color{display:flex;align-items:center;gap:4px;padding:3px 3px 3px 4px;border-radius:8px;border:1px solid rgba(0,0,0,.1);background:#fff}
+#pp-editor .pe-color span{font-size:12px;color:#444;padding-right:2px}
+#pp-editor .pe-color button{border:0;padding:4px 6px;color:#666}
+#pp-editor .pe-color.is-default input{opacity:.45}
+#pp-editor .pe-items{list-style:none;margin:0;padding:0;display:grid;gap:10px}
+#pp-editor .pe-item{display:grid;gap:8px;padding:10px;border-radius:12px;background:#fff;border:1px solid rgba(0,0,0,.08);box-shadow:0 1px 2px rgba(0,0,0,.04)}
+#pp-editor .pe-item.pe-over{outline:2px dashed #4a6cf7;outline-offset:2px}
+#pp-editor .pe-item-head{display:flex;align-items:center;gap:8px}
+#pp-editor .pe-thumb{width:40px;height:40px;flex:none;border-radius:8px;overflow:hidden;display:grid;place-items:center;
+  background:#f1f0ec;color:#6e6e73;font-weight:700;font-size:13px}
+#pp-editor .pe-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+#pp-editor .pe-thumb.broken{background:#fde8e7;color:#d93025}
+#pp-editor .pe-item-meta{flex:1;min-width:0;display:grid}
+#pp-editor .pe-item-meta b{font-size:12px}
+#pp-editor .pe-item-meta span{font-size:12px;color:#86868b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pp-editor .pe-tools{display:flex;gap:4px}
+#pp-editor .pe-img-opts{display:grid;grid-template-columns:auto 1fr;gap:8px}
+#pp-editor .pe-field>span output{font-weight:400;color:#1d1d1f;margin-left:6px}
+#pp-editor input[type=range]{width:100%;margin:4px 0 2px;accent-color:#1d1d1f;cursor:pointer}
+#pp-editor .pe-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#pp-editor .pe-check{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600;color:#6e6e73;cursor:pointer;width:max-content}
+#pp-editor .pe-check input{margin:0;width:15px;height:15px;accent-color:#1d1d1f;cursor:pointer}
+#pp-editor .pe-hint.err{color:#d93025}
+#pp-editor .pe-add{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#pp-editor .pe-add button{padding:9px 10px}
+#pp-editor .pe-foot{display:grid;gap:8px;padding:10px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid rgba(0,0,0,.08)}
+#pp-editor .pe-status{font-size:12px;color:#6e6e73;min-height:1.4em}
+#pp-editor .pe-status.err{color:#d93025}
+#pp-editor .pe-actions{display:flex;gap:6px;justify-content:flex-end}
+body.pp-editing .ui{right:400px}
+@media (max-width:640px){
+  #pp-editor{top:auto;width:100%;height:62vh;border-left:0;border-top:1px solid rgba(0,0,0,.08);
+    border-radius:16px 16px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,.12)}
+  body.pp-editing .ui{right:16px;bottom:calc(62vh + 12px)}
+}`;
+
+/* ---------------- 패널 ---------------- */
+const colorChip = (k, label) => `
+  <div class="pe-color" data-k="${k}">
+    <input type="color" aria-label="${label} 색">
+    <span>${label}</span>
+    <button type="button" data-act="reset-color" aria-label="${label} 기본값으로">↺</button>
+  </div>`;
+
+const panel = document.createElement('aside');
+panel.id = 'pp-editor';
+panel.hidden = true;
+panel.setAttribute('aria-label', '설정');
+panel.innerHTML = `
+  <header class="pe-head">
+    <strong>설정</strong>
+    <button type="button" class="pe-icon" data-act="close" aria-label="설정 창 닫기 (Esc)" title="닫기 (Esc, Shift+E)">✕</button>
+  </header>
+  <div class="pe-scroll">
+    <section class="pe-sec">
+      <div class="pe-sec-head"><strong>동작</strong><button type="button" data-act="reset-config">기본값</button></div>
+      <label class="pe-field"><span>구멍 크기<output data-role="scale-out"></output></span>
+        <input type="range" name="holeScale" min="0.05" max="0.4" step="0.01">
+      </label>
+      <div class="pe-pair">
+        <label class="pe-field"><span>최소 반지름 (px)</span><input type="number" name="minHole" min="20" max="400" step="1" inputmode="numeric"></label>
+        <label class="pe-field"><span>최대 반지름 (px)</span><input type="number" name="maxHole" min="20" max="600" step="1" inputmode="numeric"></label>
+      </div>
+      <div class="pe-hint" data-role="hole-hint"></div>
+      <label class="pe-check"><input type="checkbox" name="sound">처음 열 때 소리 켜기</label>
+    </section>
+    <section class="pe-sec">
+      <div class="pe-sec-head"><strong>콘텐츠</strong><span class="pe-hint">${PT.source}</span></div>
+      <label class="pe-field"><span>세트 이름 (내보낼 파일 이름)</span><input name="name" spellcheck="false" autocomplete="off"></label>
+      <label class="pe-field"><span>제목</span><input name="title" autocomplete="off"></label>
+      <label class="pe-field"><span>부제목</span><input name="subtitle" autocomplete="off"></label>
+      <label class="pe-field"><span>보여 주는 순서</span>
+        <select name="order">
+          <option value="sequence">순서대로</option>
+          <option value="shuffle">섞어서 (한 바퀴 동안 중복 없음)</option>
+          <option value="random">무작위</option>
+        </select>
+      </label>
+      <label class="pe-field"><span>글자 표현</span>
+        <select name="text">
+          <option value="deboss">음각 (종이에 눌러 찍은 느낌)</option>
+          <option value="print">인쇄 (잉크로 찍은 느낌)</option>
+        </select>
+      </label>
+      <div class="pe-field"><span>색상</span>
+        <div class="pe-colors">${colorChip('paper', '종이')}${colorChip('bg', '바탕')}${colorChip('ink', '글자')}${colorChip('inkSub', '보조 글자')}</div>
+      </div>
+    </section>
+    <section class="pe-sec">
+      <div class="pe-sec-head"><strong>항목 <span data-role="count"></span>개</strong><span class="pe-hint">이미지 파일을 끌어다 놓아도 됩니다</span></div>
+      <ol class="pe-items" data-role="items"></ol>
+      <div class="pe-add">
+        <button type="button" data-act="add-text">+ 문구 항목</button>
+        <button type="button" data-act="add-image">+ 이미지 항목</button>
+      </div>
+    </section>
+  </div>
+  <footer class="pe-foot">
+    <div class="pe-status" data-role="status" role="status" aria-live="polite"></div>
+    <div class="pe-actions">
+      <button type="button" data-act="import">불러오기</button>
+      <button type="button" data-act="revert">되돌리기</button>
+      <button type="button" class="pe-primary" data-act="export">내보내기</button>
+    </div>
+  </footer>
+  <input type="file" hidden data-role="import-file" accept=".js,.json,application/json,text/javascript">
+  <input type="file" hidden data-role="image-file" accept="image/*" multiple>`;
+
+const ITEM_HTML = `
+  <div class="pe-item-head">
+    <div class="pe-thumb" data-role="thumb"></div>
+    <div class="pe-item-meta"><b data-role="num"></b><span data-role="kind"></span></div>
+    <div class="pe-tools">
+      <button type="button" data-act="preview">미리보기</button>
+      <button type="button" class="pe-icon" data-act="up" aria-label="위로 이동">↑</button>
+      <button type="button" class="pe-icon" data-act="down" aria-label="아래로 이동">↓</button>
+      <button type="button" class="pe-icon" data-act="remove" aria-label="항목 삭제">✕</button>
+    </div>
+  </div>
+  <label class="pe-field"><span>문구</span><textarea data-k="text" rows="2" placeholder="Enter로 줄바꿈"></textarea></label>
+  <label class="pe-field"><span>보조 문구</span><input data-k="sub" autocomplete="off"></label>
+  <div class="pe-field"><span>이미지</span>
+    <div class="pe-row">
+      <input data-k="image" spellcheck="false" autocomplete="off" aria-label="이미지 경로 또는 URL">
+      <button type="button" data-act="pick">파일 선택</button>
+      <button type="button" class="pe-icon" data-act="clear-image" aria-label="이미지 제거">✕</button>
+    </div>
+  </div>
+  <div class="pe-img-opts" data-role="img-opts">
+    <label class="pe-field"><span>맞춤</span>
+      <select data-k="fit"><option value="cover">구멍 채우기</option><option value="contain">전체 보이기</option></select>
+    </label>
+    <label class="pe-field"><span>대체 텍스트</span><input data-k="alt" autocomplete="off"></label>
+  </div>
+  <div class="pe-field"><span>구멍 배경색</span>
+    <div class="pe-row">
+      <input type="color" data-k="bg" aria-label="구멍 배경색">
+      <button type="button" data-act="clear-bg">없음</button>
+    </div>
+  </div>`;
+
+const list = $(panel, '[data-role="items"]');
+const countEl = $(panel, '[data-role="count"]');
+const statusEl = $(panel, '[data-role="status"]');
+const importIn = $(panel, '[data-role="import-file"]');
+const imageIn = $(panel, '[data-role="image-file"]');
+const metaIn = name => $(panel, `[name="${name}"]`);
+
+const toggleBtn = document.createElement('button');
+toggleBtn.type = 'button';
+toggleBtn.textContent = '⚙ 설정';
+toggleBtn.title = '설정 (Shift+E)';
+toggleBtn.setAttribute('aria-controls', 'pp-editor');
+toggleBtn.setAttribute('aria-expanded', 'false');
+toggleBtn.addEventListener('click', () => toggle());
+
+function setStatus(msg, err) {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle('err', !!err);
+}
+
+/* ---------------- 그리기 ---------------- */
+function kindOf(it) {
+  if (it.image && hasText(it)) return it.fit === 'contain' ? '이미지 + 문구 (위아래 배치)' : '이미지 + 문구 (겹쳐 배치)';
+  if (it.image) return it.fit === 'contain' ? '이미지 (전체 보이기)' : '이미지 (구멍 채우기)';
+  return hasText(it) ? '문구' : '비어 있음 (재생할 때 건너뜀)';
+}
+
+function syncThumb(box, it) {
+  if (it.image && box.dataset.src === it.image) return;
+  const src = it.image;
+  box.dataset.src = src;
+  box.textContent = '';
+  box.classList.remove('broken');
+  box.title = '';
+  if (src) {
+    const im = new Image();
+    im.alt = ''; im.draggable = false;
+    im.onerror = () => {
+      if (box.dataset.src !== src) return;
+      box.textContent = '!'; box.classList.add('broken'); box.title = '이미지를 불러오지 못했습니다';
+    };
+    im.src = src;
+    box.appendChild(im);
+  } else {
+    box.textContent = Array.from((it.text.trim() || it.sub.trim()).replace(/\s+/g, '')).slice(0, 2).join('') || '—';
+  }
+}
+
+function syncCard(li, it, i = Array.prototype.indexOf.call(list.children, li)) {
+  const n = draft.items.length;
+  $(li, '[data-role="num"]').textContent = `${i + 1}번`;
+  $(li, '[data-role="kind"]').textContent = kindOf(it);
+  $(li, '[data-act="up"]').disabled = i <= 0;
+  $(li, '[data-act="down"]').disabled = i >= n - 1;
+  $(li, '[data-act="preview"]').disabled = !hasContent(it);
+  $(li, '[data-act="clear-image"]').disabled = !it.image;
+  $(li, '[data-role="img-opts"]').hidden = !it.image;
+  $(li, '[data-k="image"]').placeholder = isData(it.image)
+    ? `파일에 내장된 이미지 (${kb(it.image)} KB)` : 'images/photo.jpg 또는 URL';
+  const bg = $(li, '[data-k="bg"]');
+  if (document.activeElement !== bg) bg.value = toHex(it.bg, '#ffffff');
+  bg.classList.toggle('is-empty', !it.bg);
+  $(li, '[data-act="clear-bg"]').disabled = !it.bg;
+  syncThumb($(li, '[data-role="thumb"]'), it);
+}
+
+function itemCard(it, i) {
+  const li = document.createElement('li');
+  li.className = 'pe-item';
+  li.dataset.id = it.id;
+  li.innerHTML = ITEM_HTML;
+  $(li, '[data-k="text"]').value = it.text;
+  $(li, '[data-k="sub"]').value = it.sub;
+  $(li, '[data-k="image"]').value = isData(it.image) ? '' : it.image;
+  $(li, '[data-k="alt"]').value = it.alt;
+  $(li, '[data-k="fit"]').value = it.fit;
+  syncCard(li, it, i);
+  return li;
+}
+const cardOf = id => Array.prototype.find.call(list.children, li => li.dataset.id === id);
+
+function renderItems() {
+  list.textContent = '';
+  draft.items.forEach((it, i) => list.appendChild(itemCard(it, i)));
+  countEl.textContent = draft.items.length;
+}
+function replaceCard(id) {
+  const i = draft.items.findIndex(x => x.id === id), old = cardOf(id);
+  if (i >= 0 && old) old.replaceWith(itemCard(draft.items[i], i));
+}
+
+function syncMeta(full) {
+  const name = metaIn('name');
+  if (full) {
+    name.value = exportName;
+    metaIn('title').value = draft.title;
+    metaIn('subtitle').value = draft.subtitle;
+    metaIn('order').value = draft.order;
+    metaIn('text').value = draft.theme.text || 'deboss';
+  }
+  name.classList.toggle('invalid', !NAME_RE.test(exportName));
+  for (const chip of panel.querySelectorAll('.pe-color')) {
+    const k = chip.dataset.k, v = draft.theme[k], inp = $(chip, 'input');
+    if (full || document.activeElement !== inp) inp.value = toHex(v, toHex(PT.themeDefaults[k], '#000000'));
+    chip.classList.toggle('is-default', !v);
+    $(chip, 'button').disabled = !v;
+  }
+}
+function renderAll() { syncMeta(true); renderItems(); }
+
+/* 동작 설정 칸: full 이면 입력 중인 칸도 실제 적용된 값(범위 안으로 잘린 값)으로 다시 채움 */
+function syncConfig(full) {
+  const C = PT.config, L = PT.configLimits;
+  const swapped = C.minHole > C.maxHole;
+  for (const k of CONFIG_NUMS) {
+    const inp = metaIn(k);
+    if (full || document.activeElement !== inp) inp.value = C[k];
+    const v = Number(inp.value);
+    inp.classList.toggle('invalid', inp.value === '' || !(v >= L[k][0] && v <= L[k][1]) ||
+                                    (swapped && k !== 'holeScale'));
+  }
+  metaIn('sound').checked = C.sound;
+  $(panel, '[data-role="scale-out"]').textContent = `화면 짧은 변의 ${Math.round(C.holeScale * 100)}%`;
+  const hint = $(panel, '[data-role="hole-hint"]');
+  const r = Math.round(PT.holeSize()), raw = PT.holeSizeRaw();
+  const limit = raw > r + 0.5 ? ' (최대 반지름에 걸려 있어서 더 키우려면 최대 반지름도 늘려야 합니다)'
+              : raw < r - 0.5 ? ' (최소 반지름에 걸려 있어서 더 줄이려면 최소 반지름도 줄여야 합니다)' : '';
+  hint.classList.toggle('err', swapped);
+  hint.textContent = swapped
+    ? '최소 반지름이 최대 반지름보다 큽니다. 두 값 중 작은 쪽을 최소로 씁니다.'
+    : `지금 화면에서는 반지름 약 ${r}px로 뚫립니다${limit}. 바꾼 크기는 다음에 뚫는 구멍부터 적용됩니다.`;
+  $(panel, '[data-act="reset-config"]').disabled = !Object.keys(configDiff()).length;
+}
+
+/* ---------------- 반영과 초안 저장 ---------------- */
+function applyNow() { clearTimeout(applyT); PT.apply(draft); }
+function saveSoon() { clearTimeout(saveT); saveT = setTimeout(saveDraft, 600); }
+function changed() {
+  clearTimeout(applyT);
+  applyT = setTimeout(applyNow, 120);
+  saveSoon();
+}
+async function saveDraft() {
+  clearTimeout(saveT); saveT = 0;
+  try {
+    await store.put(DRAFT_KEY, { name: exportName, content: draft, savedAt: Date.now() });
+    setStatus(`자동 저장됨 · ${when(Date.now())} · 다시 열어도 이 내용이 적용됩니다`);
+  } catch (e) {
+    setStatus('이 브라우저에서는 저장할 수 없어서, 다시 열면 파일 내용으로 돌아갑니다. 내보내기로 파일을 만들어 두세요.', true);
+  }
+}
+
+/* 동작 설정은 기본값(paper-punch.html 의 CONFIG)과 다른 값만 저장 */
+function configDiff() {
+  const C = PT.config, D = PT.configDefaults, o = {};
+  for (const k in D) if (C[k] !== D[k]) o[k] = C[k];
+  return o;
+}
+function saveConfigSoon() { clearTimeout(cfgT); cfgT = setTimeout(saveConfig, 400); }
+async function saveConfig() {
+  clearTimeout(cfgT); cfgT = 0;
+  const d = configDiff();
+  try {
+    if (Object.keys(d).length) await store.put(CONFIG_KEY, d);
+    else await store.del(CONFIG_KEY);
+    setStatus(`동작 설정 저장됨 · ${when(Date.now())} · 다시 열어도 이 값이 적용됩니다`);
+  } catch (e) {
+    setStatus('이 브라우저에서는 저장할 수 없어서, 다시 열면 동작 설정이 기본값으로 돌아갑니다.', true);
+  }
+}
+function setConfig(patch) {
+  PT.applyConfig(patch);
+  syncConfig();
+  saveConfigSoon();
+}
+function resetConfig() {
+  PT.applyConfig(PT.configDefaults);
+  syncConfig(true);
+  saveConfig();
+}
+
+function flush() { if (saveT) saveDraft(); if (cfgT) saveConfig(); }
+window.addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
+/* ---------------- 항목 조작 ---------------- */
+function addItems(items, focusText) {
+  draft.items.push(...items);
+  renderItems();
+  changed();
+  const li = cardOf(items[0].id);
+  if (!li) return;
+  li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (focusText) $(li, 'textarea').focus({ preventScroll: true });
+}
+function move(id, d) {
+  const i = draft.items.findIndex(x => x.id === id), j = i + d;
+  if (i < 0 || j < 0 || j >= draft.items.length) return;
+  [draft.items[i], draft.items[j]] = [draft.items[j], draft.items[i]];
+  renderItems();
+  changed();
+  const li = cardOf(id), btn = $(li, `[data-act="${d < 0 ? 'up' : 'down'}"]`);
+  (btn.disabled ? $(li, `[data-act="${d < 0 ? 'down' : 'up'}"]`) : btn).focus();
+}
+function removeItem(id) {
+  const it = itemOf(id);
+  if (!it) return;
+  if (hasContent(it) && !confirm('이 항목을 삭제할까요?')) return;
+  draft.items = draft.items.filter(x => x !== it);
+  renderItems();
+  changed();
+}
+function setFields(id, patch) {
+  const it = itemOf(id);
+  if (!it) return;
+  Object.assign(it, patch);
+  replaceCard(id);
+  changed();
+}
+
+function preview(id) {
+  applyNow();
+  const r = panel.getBoundingClientRect();
+  const sheet = r.top > 40;                       // 좁은 화면: 아래쪽 시트
+  const x = sheet ? window.innerWidth / 2 : r.left / 2;
+  const y = sheet ? r.top / 2 : window.innerHeight / 2;
+  if (!PT.preview(id, x, y)) setStatus('비어 있는 항목은 미리 볼 수 없습니다.', true);
+}
+
+/* ---------------- 이미지 파일 ---------------- */
+function readDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+}
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(url); resolve(im); };
+    im.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode failed')); };
+    im.src = url;
+  });
+}
+async function fileToSrc(file) {
+  if (/svg|gif/i.test(file.type)) return readDataURL(file);     // 벡터·움직이는 이미지는 원본 유지
+  let src;
+  try { src = await createImageBitmap(file); } catch (_) { src = await loadImage(file); }
+  const w = src.naturalWidth || src.width, h = src.naturalHeight || src.height;
+  const k = Math.min(1, MAX_IMG / Math.max(w, h));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(w * k)); cv.height = Math.max(1, Math.round(h * k));
+  const g = cv.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(src, 0, 0, cv.width, cv.height);
+  if (src.close) src.close();
+  let url = cv.toDataURL('image/webp', 0.86);
+  if (!url.startsWith('data:image/webp')) url = cv.toDataURL(file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png', 0.88);
+  return url;
+}
+async function filesToItems(files, targetId) {
+  const imgs = Array.from(files).filter(f => /^image\//.test(f.type));
+  if (!imgs.length) { setStatus('이미지 파일만 추가할 수 있습니다.', true); return; }
+  setStatus(`이미지 ${imgs.length}개를 처리하는 중…`);
+  const done = [], failed = [];
+  for (const f of imgs) {
+    try { done.push({ image: await fileToSrc(f), alt: baseName(f.name) }); }
+    catch (_) { failed.push(f.name); }
+  }
+  const count = done.length;
+  const target = targetId && itemOf(targetId);
+  if (target && done.length) {
+    const d = done.shift();
+    target.image = d.image;
+    if (!target.alt) target.alt = d.alt;
+    replaceCard(target.id);
+  }
+  if (done.length) addItems(done.map(d => newItem(d)));
+  else if (count) changed();
+  if (failed.length) setStatus(`읽지 못한 파일: ${failed.join(', ')}`, true);
+  else setStatus(`이미지 ${count}개를 넣었습니다. 내보내면 이미지도 파일 안에 함께 저장됩니다.`);
+}
+
+/* ---------------- 내보내기 / 불러오기 / 되돌리기 ---------------- */
+function cleanContent() {
+  const out = { title: draft.title, subtitle: draft.subtitle, order: draft.order };
+  const theme = {};
+  for (const k of ['paper', 'bg', 'ink', 'inkSub', 'text']) if (draft.theme[k]) theme[k] = draft.theme[k];
+  if (Object.keys(theme).length) out.theme = theme;
+  out.items = draft.items.filter(hasContent).map(it => {
+    const o = {};
+    if (it.text) o.text = it.text;
+    if (it.sub) o.sub = it.sub;
+    if (it.image) {
+      o.image = it.image;
+      if (it.alt) o.alt = it.alt;
+      if (it.fit === 'contain') o.fit = 'contain';
+    }
+    if (it.bg) o.bg = it.bg;
+    return o;
+  });
+  return out;
+}
+function fileText(name) {
+  return `/* PaperPunch 콘텐츠 세트: ${name}
+ * 이 파일을 content/${name}.js 로 저장하면 paper-punch.html?set=${name} 으로 열 수 있습니다.
+ * 설정 창: 화면에서 Shift+E
+ * 항목 형식은 content/default.js 의 설명을 참고하세요. */
+window.PAPER_CONTENT = ${JSON.stringify(cleanContent(), null, 2)};
+`;
+}
+
+async function exportSet() {
+  applyNow();
+  if (!NAME_RE.test(exportName)) {
+    setStatus('세트 이름에는 글자, 숫자, -, _ 만 쓸 수 있습니다.', true);
+    metaIn('name').focus();
+    return;
+  }
+  if (!draft.items.some(hasContent)) { setStatus('내보낼 항목이 없습니다.', true); return; }
+  const name = exportName;
+  const blob = new Blob([fileText(name)], { type: 'text/javascript;charset=utf-8' });
+  if (window.showSaveFilePicker) {
+    try {
+      const fh = await window.showSaveFilePicker({
+        suggestedName: name + '.js',
+        types: [{ description: 'PaperPunch 콘텐츠 세트', accept: { 'text/javascript': ['.js'] } }],
+      });
+      const w = await fh.createWritable();
+      await w.write(blob);
+      await w.close();
+      setStatus(`${fh.name} 저장 완료. content 폴더에 있어야 ?set=${baseName(fh.name)} 으로 열립니다.`);
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;      // 사용자가 취소
+      // 그 밖의 오류는 일반 다운로드로 대체
+    }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name + '.js';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  setStatus(`${name}.js 를 내려받았습니다. content 폴더로 옮기면 ?set=${name} 으로 열립니다.`);
+}
+
+function runScript(file) {
+  const url = URL.createObjectURL(file);
+  window.PAPER_CONTENT = undefined;
+  return PT.loadScript(url)
+    .then(() => window.PAPER_CONTENT, () => null)
+    .finally(() => { URL.revokeObjectURL(url); window.PAPER_CONTENT = undefined; });
+}
+async function importFile(file) {
+  try {
+    let raw = null;
+    if (/\.json$/i.test(file.name)) raw = JSON.parse(await file.text());
+    else {
+      const m = (await file.text()).match(/PAPER_CONTENT\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+      if (m) { try { raw = JSON.parse(m[1]); } catch (_) { /* 손으로 쓴 JS 형식 */ } }
+      if (!raw) raw = await runScript(file);
+    }
+    if (!raw || typeof raw !== 'object') throw new Error('no content');
+    draft = PT.normalize(raw, true);
+    const n = baseName(file.name);
+    if (NAME_RE.test(n)) exportName = n;
+    renderAll();
+    applyNow();
+    await saveDraft();
+    setStatus(`불러왔습니다: ${file.name}`);
+  } catch (e) {
+    setStatus(`불러오지 못했습니다: ${file.name} (window.PAPER_CONTENT 형식인지 확인하세요)`, true);
+  }
+}
+
+async function revert() {
+  if (!confirm(`편집한 내용을 버리고 ${PT.source} 내용으로 되돌릴까요?`)) return;
+  clearTimeout(saveT); saveT = 0;
+  draft = PT.normalize(PT.baseContent, true);
+  exportName = PT.setName;
+  try { await store.del(DRAFT_KEY); } catch (_) {}
+  renderAll();
+  applyNow();
+  setStatus(`${PT.source} 내용으로 되돌렸습니다.`);
+}
+
+/* ---------------- 이벤트 ---------------- */
+panel.addEventListener('input', e => {
+  const t = e.target, li = t.closest('.pe-item');
+  if (li) {
+    const it = itemOf(li.dataset.id), k = t.dataset.k;
+    if (!it || !k) return;
+    it[k] = k === 'image' ? t.value.trim() : t.value;
+    syncCard(li, it);
+    changed();
+    return;
+  }
+  if (t.name && t.name in PT.config) { setConfig({ [t.name]: t.type === 'checkbox' ? t.checked : t.value }); return; }
+  if (t.name === 'name') { exportName = t.value.trim(); syncMeta(); saveSoon(); return; }
+  if (t.name === 'title' || t.name === 'subtitle' || t.name === 'order') draft[t.name] = t.value;
+  else if (t.name === 'text') draft.theme.text = t.value;
+  else if (t.type === 'color' && t.closest('.pe-color')) draft.theme[t.closest('.pe-color').dataset.k] = t.value;
+  else return;
+  syncMeta();
+  changed();
+});
+
+panel.addEventListener('click', e => {
+  const b = e.target.closest('[data-act]');
+  if (!b || !panel.contains(b)) return;
+  const li = b.closest('.pe-item'), id = li && li.dataset.id;
+  switch (b.dataset.act) {
+    case 'close': close(); toggleBtn.focus(); break;
+    case 'add-text': addItems([newItem()], true); break;
+    case 'add-image': pickTarget = null; imageIn.click(); break;
+    case 'pick': pickTarget = id; imageIn.click(); break;
+    case 'clear-image': setFields(id, { image: '', alt: '' }); break;
+    case 'clear-bg': setFields(id, { bg: '' }); break;
+    case 'reset-color': draft.theme[b.closest('.pe-color').dataset.k] = ''; syncMeta(); changed(); break;
+    case 'reset-config': resetConfig(); break;
+    case 'up': move(id, -1); break;
+    case 'down': move(id, 1); break;
+    case 'remove': removeItem(id); break;
+    case 'preview': preview(id); break;
+    case 'import': importIn.click(); break;
+    case 'revert': revert(); break;
+    case 'export': exportSet(); break;
+  }
+});
+
+// 숫자 칸에서 벗어나면 실제로 적용된 값(범위 안으로 잘린 값)을 보여 줌
+panel.addEventListener('change', e => { if (CONFIG_NUMS.includes(e.target.name)) syncConfig(true); });
+
+panel.addEventListener('keydown', e => {
+  if (e.key === 'Escape') { close(); toggleBtn.focus(); }
+});
+// 단축키로 열면 초점이 창 밖에 있으므로, 창 밖에서 누른 Esc 로도 닫히게 함
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !panel.hidden && !panel.contains(e.target)) close();
+});
+let rzT = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(rzT);
+  rzT = setTimeout(() => { if (!panel.hidden) syncConfig(); }, 150);   // 화면 크기에 따라 바뀌는 구멍 크기 안내
+});
+
+imageIn.addEventListener('change', () => {
+  const files = Array.from(imageIn.files), target = pickTarget;
+  imageIn.value = ''; pickTarget = null;
+  if (files.length) filesToItems(files, target);
+});
+importIn.addEventListener('change', () => {
+  const f = importIn.files[0];
+  importIn.value = '';
+  if (f) importFile(f);
+});
+
+/* 이미지 파일 끌어다 놓기: 항목 카드 위 → 그 항목의 이미지, 그 밖 → 새 항목 */
+const hasFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+let overCard = null;
+function markOver(li) {
+  if (overCard === li) return;
+  if (overCard) overCard.classList.remove('pe-over');
+  overCard = li;
+  if (li) li.classList.add('pe-over');
+}
+window.addEventListener('dragover', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+  markOver(e.target instanceof Element && !panel.hidden ? e.target.closest('.pe-item') : null);
+});
+window.addEventListener('dragleave', e => { if (!e.relatedTarget) markOver(null); });
+window.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  const li = overCard;
+  markOver(null);
+  open();
+  filesToItems(e.dataTransfer.files, li ? li.dataset.id : null);
+});
+
+/* ---------------- 열기 / 닫기 ---------------- */
+function open() {
+  syncConfig();
+  panel.hidden = false;
+  document.body.classList.add('pp-editing');
+  toggleBtn.setAttribute('aria-expanded', 'true');
+}
+function close() {
+  applyNow();
+  panel.hidden = true;
+  document.body.classList.remove('pp-editing');
+  toggleBtn.setAttribute('aria-expanded', 'false');
+}
+function toggle() { if (panel.hidden) open(); else close(); }
+
+/* ---------------- 시작 ---------------- */
+document.head.appendChild(style);
+document.body.appendChild(panel);
+const ui = document.querySelector('.ui');
+if (ui) ui.prepend(toggleBtn);
+renderAll();
+syncConfig(true);
+setStatus(`${PT.source} 내용을 편집합니다. 바꾼 값은 바로 적용되고 자동으로 저장됩니다.`);
+
+store.get(DRAFT_KEY).then(rec => {
+  if (!rec || !rec.content) return;
+  draft = PT.normalize(rec.content, true);
+  if (NAME_RE.test(rec.name || '')) exportName = rec.name;
+  renderAll();
+  applyNow();
+  setStatus(`${when(rec.savedAt)}에 저장한 내용이 적용되어 있습니다. 파일 내용으로 돌아가려면 '되돌리기'를 누르세요.`);
+}).catch(() => {});
+
+window.paperEditor = {
+  open, close, toggle,
+  exportText: () => fileText(NAME_RE.test(exportName) ? exportName : PT.setName),
+  addFiles: files => filesToItems(files, null),
+};
+})();
