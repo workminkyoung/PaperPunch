@@ -13,6 +13,14 @@
             'contain' 이미지 전체가 보이게 (로고·아이콘에 적합)
      bg     구멍 안쪽 배경색 (예: '#ffe8a3')
 
+   reveal   구멍 속에 보이는 방식
+            'item'     구멍마다 항목의 이미지나 배경색이 보임 (기본값)
+            'backdrop' 종이 뒤에 배경 이미지(backdrop) 한 장이 화면을 가득 채워 깔려 있고,
+                       구멍을 뚫은 자리마다 그 위치의 배경이 보임. 문구는 구멍마다 항목대로 나오며
+                       이미지 위에 흰 글자로 겹쳐짐. 항목의 image·fit·bg 는 쓰지 않음
+   backdrop reveal 이 'backdrop' 일 때 깔리는 배경 이미지 (경로, URL, 또는 data URL)
+            예시: content/backdrop.js (paper-punch.html?set=backdrop)
+
    order  'sequence' 순서대로 (기본값)
           'shuffle'  섞어서, 한 바퀴를 다 돌 때까지 중복 없음
           'random'   매번 무작위 (바로 앞 항목은 피함)

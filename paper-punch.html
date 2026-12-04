@@ -20,6 +20,9 @@
   }
   #stage{position:fixed;inset:0;will-change:transform}
   #under{position:absolute;inset:0;background-color:var(--under-bg);overflow:hidden}
+  /* 배경 이미지 한 장 방식(reveal: 'backdrop'): 종이 뒤 전체에 깔려서, 뚫은 자리마다 그 부분이 보임 */
+  #backdrop{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;
+    -webkit-user-select:none;user-select:none}
   /* 바탕 표면의 요철과 조명: 구멍 속 콘텐츠(문구·이미지) 위에 겹쳐서 같은 재질로 보이게 */
   #under .under-fx{position:absolute;inset:0;pointer-events:none}
   #underTooth{mix-blend-mode:overlay;opacity:.1;background-repeat:repeat}
@@ -76,6 +79,7 @@
 <body>
 <div id="stage">
   <div id="under" data-text="deboss">
+    <img id="backdrop" alt="" draggable="false" decoding="async" hidden>
     <div class="under-fx" id="underTooth"></div>
     <div class="under-fx" id="underLight"></div>
   </div>
@@ -163,6 +167,7 @@ const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce
 const stage   = document.getElementById('stage');
 const under   = document.getElementById('under');
 const underFx = document.getElementById('underTooth');   // 구멍 콘텐츠는 이 요소 앞에 넣음
+const backdropEl = document.getElementById('backdrop');
 const cv      = document.getElementById('paper');
 const mainCtx = cv.getContext('2d');
 // 그리기 함수들은 모두 ctx에 그림. 완성된 구멍을 캐시 레이어에 그릴 때만 잠시 바꿔 씀 (drawOn)
@@ -186,8 +191,11 @@ function mulberry32(a) {
 
 /* ---------------- 콘텐츠 (문구·이미지) ----------------
    content/<세트>.js 파일이 window.PAPER_CONTENT 에 값을 넣어 두면 시작할 때 읽어 옵니다.
-   항목 형식: { text, sub, image, alt, fit: 'cover'|'contain', bg } */
+   항목 형식: { text, sub, image, alt, fit: 'cover'|'contain', bg }
+   구멍 속 표현(reveal): 'item'     구멍마다 항목의 이미지·배경색
+                         'backdrop' 종이 뒤에 배경 이미지(backdrop) 한 장을 깔고, 구멍마다 항목의 문구만 겹침 */
 const ORDERS = ['sequence', 'shuffle', 'random'];
+const REVEALS = ['item', 'backdrop'];
 const TEXT_STYLES = ['deboss', 'print'];   // 음각 | 인쇄
 const THEME_VARS = { paper: '--paper', bg: '--under-bg', ink: '--ink', inkSub: '--ink-sub' };
 const THEME_DEFAULTS = (() => {
@@ -225,6 +233,8 @@ function normalizeContent(raw, keepEmpty) {
     title: str(c.title),
     subtitle: str(c.subtitle),
     order: ORDERS.includes(c.order) ? c.order : 'sequence',
+    reveal: REVEALS.includes(c.reveal) ? c.reveal : 'item',
+    backdrop: str(c.backdrop).trim(),
     theme: {
       paper: cssColor(t.paper), bg: cssColor(t.bg), ink: cssColor(t.ink), inkSub: cssColor(t.inkSub),
       text: TEXT_STYLES.includes(t.text) ? t.text : '',
@@ -284,7 +294,9 @@ function applyContent(raw) {
     else root.removeProperty(THEME_VARS[k]);
   }
   under.dataset.text = textStyle();
-  for (const it of CONTENT.items) preloadImage(it.image);
+  // 배경 이미지는 #backdrop 요소가 직접 불러오므로 따로 미리 불러오지 않음 (큰 이미지를 두 번 디코딩하지 않게)
+  if (!sharedBackdrop()) for (const it of CONTENT.items) preloadImage(it.image);
+  syncBackdrop();
   const sig = CONTENT.order + '|' + CONTENT.items.map(it => it.id).join(',');
   if (sig !== orderSig) { orderSig = sig; restartOrder(); }
   if (paper && (prev.title !== CONTENT.title || prev.subtitle !== CONTENT.subtitle ||
@@ -294,7 +306,32 @@ function applyContent(raw) {
   refreshReveals();
 }
 const textStyle = () => CONTENT.theme.text || 'deboss';
-const revealKey = it => JSON.stringify(it) + '|' + textStyle();
+// 배경 이미지 한 장 방식인지. 이 방식에서는 항목의 이미지·배경색을 쓰지 않고 문구만 씀
+const sharedBackdrop = () => CONTENT.reveal === 'backdrop';
+// 배경 이미지가 실제로 깔려 있는지 (정하지 않았거나 불러오지 못했으면 바탕색만 보임)
+function backdropShown() {
+  if (!sharedBackdrop() || !CONTENT.backdrop) return false;
+  const r = IMAGES.get(CONTENT.backdrop);
+  return !(r && r.state === 'error');
+}
+const revealKey = it => JSON.stringify(it) + '|' + textStyle() + '|' + CONTENT.reveal + (backdropShown() ? '+' : '-');
+
+function syncBackdrop() {
+  const on = backdropShown();
+  if (on && backdropEl.getAttribute('src') !== CONTENT.backdrop) backdropEl.src = CONTENT.backdrop;
+  backdropEl.hidden = !on;
+}
+// 배경 이미지를 불러오지 못하면 바탕색으로 돌아가고, 구멍 속 문구도 바탕색 위의 글자 표현으로 바꿈
+backdropEl.addEventListener('error', () => {
+  const src = backdropEl.getAttribute('src') || '';
+  if (!src) return;
+  const r = IMAGES.get(src);
+  if (r) r.state = 'error'; else IMAGES.set(src, { state: 'error' });
+  console.warn('[PaperPunch] 배경 이미지를 불러오지 못했습니다:', src.slice(0, 120));
+  if (src !== CONTENT.backdrop) return;
+  syncBackdrop();
+  refreshReveals();
+});
 
 /* ---------------- 음각 필터 (구멍 속 문구용 SVG 필터) ----------------
    빛이 왼쪽 위에서 오므로, 눌린 글자의 왼쪽 위 안쪽 벽은 그늘지고 오른쪽 아래 벽은 밝습니다. */
@@ -358,17 +395,27 @@ function createReveal(item, h) {
     return `${(c + p.x * k).toFixed(1)}px ${(c + p.y * k).toFixed(1)}px`;
   }).join(',') + ')';
   if (!item) return el;
-  if (item.bg) el.style.background = item.bg;
+  // 배경 이미지 한 장 방식에서는 항목의 이미지·배경색 대신 종이 뒤에 깔린 배경 이미지가 보임
+  const shared = sharedBackdrop();
+  const image = shared ? '' : item.image;
+  if (item.bg && !shared) el.style.background = item.bg;
 
-  const rec = item.image ? IMAGES.get(item.image) : null;
-  const useImg = !!item.image && !(rec && rec.state === 'error');
-  const text = item.text.trim() ? item.text : (item.image && !useImg ? item.alt : '');  // 이미지 실패 시 alt 표시
+  const rec = image ? IMAGES.get(image) : null;
+  const useImg = !!image && !(rec && rec.state === 'error');
+  const text = item.text.trim() ? item.text : (image && !useImg ? item.alt : '');  // 이미지 실패 시 alt 표시
   const hasText = !!(text.trim() || item.sub.trim());
   const body = document.createElement('div');
   body.className = 'r-body';
   body.style.width = (h.inr * 1.75) + 'px';
   let fs = clamp(h.inr * 0.3, 14, 42);
+  // 이미지 위에 문구를 겹칠 때: 흰 글자 + 가운데가 어두운 그늘
+  const overImage = () => {
+    el.classList.add('on-image');
+    const s = document.createElement('div'); s.className = 'r-scrim'; el.appendChild(s);
+    fs = clamp(h.inr * 0.27, 13, 36);
+  };
 
+  if (shared && hasText && backdropShown()) overImage();
   if (useImg) {
     const img = document.createElement('img');
     img.alt = item.alt; img.draggable = false; img.decoding = 'async';
@@ -381,11 +428,7 @@ function createReveal(item, h) {
     if (item.fit === 'cover') {
       img.className = 'r-cover';
       el.appendChild(img);
-      if (hasText) {
-        el.classList.add('on-image');
-        const s = document.createElement('div'); s.className = 'r-scrim'; el.appendChild(s);
-        fs = clamp(h.inr * 0.27, 13, 36);
-      }
+      if (hasText) overImage();
     } else {
       img.className = 'r-fit';
       if (hasText) {
