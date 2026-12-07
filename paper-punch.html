@@ -92,7 +92,8 @@
   .ui button:hover{background:#fff}
   .ui button[aria-pressed="false"]{color:#888}
 
-  /* 보물을 찾았을 때: 종이 빵빠레(색종이 조각)와 '찾았다!' 팝업. 둘 다 눌러도 통과해서 계속 찢을 수 있음 */
+  /* 보물을 찾았을 때: 종이 빵빠레(색종이 조각)와 '찾았다!' 팝업. 둘 다 눌러도 통과해서 계속 찢을 수 있음
+     (보물을 모두 찾았거나, 구멍이 겹쳐서 더 찾을 수 없게 된 마지막 팝업만 '다시 도전하기' 버튼이 있어서 누를 수 있음) */
   #confetti{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:24}
   #found{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:0 16px 8vh;
     pointer-events:none;z-index:25;visibility:hidden}
@@ -106,6 +107,21 @@
   #found .f-title{font-size:clamp(30px,6vw,46px);font-weight:800;letter-spacing:-.03em;line-height:1.1}
   #found .f-sub{font-size:15px;font-weight:600;color:#6d6d6d;word-break:keep-all}
   #found .f-sub:empty{display:none}
+  #found .f-tries{margin-top:8px;padding:5px 14px;border-radius:999px;background:#fbefcf;color:#8a5a0b;
+    font-size:15px;font-weight:600;word-break:keep-all}
+  #found .f-tries b{font-size:1.25em;font-weight:800}
+  #found .f-tries:empty{display:none}
+  /* 마지막 팝업(모두 찾음·실패)은 '다시 도전하기'를 누르거나, 팝업 바깥을 누르거나, Esc 를 누를 때까지 떠 있음 */
+  #found.show.final{pointer-events:auto}
+  #found .f-retry{display:none;margin-top:14px;padding:11px 22px;border:0;border-radius:999px;cursor:pointer;
+    background:#1b1b1d;color:#fff;font:inherit;font-size:16px;font-weight:700;
+    box-shadow:0 1px 2px rgba(0,0,0,.12),0 4px 12px rgba(0,0,0,.14)}
+  #found .f-retry:hover{background:#3a3a3e}
+  #found .f-retry:focus-visible{outline:3px solid #f4a41c;outline-offset:2px}
+  #found.final .f-retry{display:block}
+  /* 더 찾을 수 없는 보물이 생겨서 실패했을 때: 못 찾은 보물을 흐리게, 안내 띠는 회색으로 */
+  #found.fail .f-pics img{filter:grayscale(1);opacity:.5}
+  #found.fail .f-tries{background:#ececec;color:#555}
   #found.show .f-card{animation:pp-pop .6s cubic-bezier(.2,1.5,.35,1) both}
   #found.hide .f-card{animation:pp-pop-out .3s ease-in both}
   @keyframes pp-pop{0%{opacity:0;transform:scale(.4) rotate(-8deg)}55%{opacity:1}100%{opacity:1;transform:none}}
@@ -130,7 +146,8 @@
   <button id="btnReset">↺ 다시 붙이기</button>
 </div>
 <div id="found" role="status" aria-live="polite">
-  <div class="f-card"><div class="f-pics"></div><div class="f-title"></div><div class="f-sub"></div></div>
+  <div class="f-card"><div class="f-pics"></div><div class="f-title"></div><div class="f-sub"></div><div class="f-tries"></div>
+    <button type="button" class="f-retry">다시 도전하기</button></div>
 </div>
 
 <script>
@@ -458,6 +475,12 @@ const treasureEls = new Map();   // 보물 id → img 요소
 const foundIds = new Set();      // 찾은 보물 (구멍을 뚫는 순간 정해짐)
 const cheeredIds = new Set();    // 찾았다는 효과를 이미 보여 준 보물 (빛나는 표시를 붙임)
 const treasureMode = () => sharedBackdrop() && CONTENT.treasures.length > 0;
+// '다시 붙이기' 뒤로 뚫은 구멍 수와, 보물을 모두 찾은 순간의 그 값 (마지막 팝업에 몇 번 만에 찾았는지 보여 줌)
+let tries = 0, triesToAll = 0;
+function markFound(t) {
+  foundIds.add(t.id);
+  if (!triesToAll && CONTENT.treasures.every(x => foundIds.has(x.id))) triesToAll = tries;
+}
 
 function syncTreasures() {
   const on = treasureMode(), keep = new Set();
@@ -531,7 +554,56 @@ function treasureAt(x, y, h) {
 }
 function hideTreasures() {
   foundIds.clear(); cheeredIds.clear();
+  tries = 0; triesToAll = 0;
+  clearTimeout(failT); failShown = false;
   for (const el of treasureEls.values()) el.classList.remove('found');
+}
+
+/* 더 찾을 수 없는 보물: 구멍이 애매하게 겹쳐서 그 보물을 드러낼 새 구멍을 뚫을 자리가 없고,
+   열린 구멍으로 보이는 부분도 거의 없어 눌러서 찾을 수도 없으면 '실패'로 봄.
+   새 구멍의 모양은 무작위라서(꼭짓점이 반지름의 0.8~1.18배), 반지름의 HOLE_IN 배 안쪽은 뚫린다고 보고 어림함.
+   찾을 수 있는데 실패로 보는 쪽이 더 나쁘므로 넉넉하게 봄 (정말 막히면 다음 구멍을 뚫었을 때 다시 판정됨) */
+const TAP_SHARE = 0.1;   // 열린 구멍으로 보물이 이만큼 보이면 눌러서 찾을 수 있다고 봄
+const HOLE_IN = 0.75;
+let failT = 0, failShown = false;
+function findable(t) {
+  const b = treasureBox(t), N = 9, cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  if (b.x + b.w < 0 || b.y + b.h < 0 || b.x > W || b.y > H) return true;   // 화면 밖 보물은 판정하지 않음
+  const sx = i => b.x + (i + 0.5) / N * b.w, sy = j => b.y + (j + 0.5) / N * b.h;
+  // 1) 열린 구멍으로 보이는 부분을 눌러서 찾기
+  let seen = 0;
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x = sx(i), y = sy(j);
+    if (holes.some(h => h.mode !== 'close' && inPoly(x - h.cx, y - h.cy, h.boundary))) seen++;
+  }
+  if (seen >= N * N * TAP_SHARE) return true;
+  // 2) 보물 둘레에 새 구멍을 뚫어서 찾기 (뚫은 자리는 구멍 한가운데라서 보물 가운데를 뚫을 수 있으면 반드시 찾음)
+  const base = baseR(), lo = base * 0.55;
+  if (cx >= 0 && cx <= W && cy >= 0 && cy <= H && holeRoom(cx, cy, base) >= lo) return true;
+  const m = base * HOLE_IN, step = base / 5;
+  for (let y = Math.max(0, b.y - m); y <= Math.min(H, b.y + b.h + m); y += step) {
+    for (let x = Math.max(0, b.x - m); x <= Math.min(W, b.x + b.w + m); x += step) {
+      const R = holeRoom(x, y, base);
+      if (R < lo) continue;
+      const r = R * HOLE_IN;
+      if (Math.hypot(cx - x, cy - y) <= r) return true;
+      let n = 0;
+      for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) if (Math.hypot(sx(i) - x, sy(j) - y) <= r) n++;
+      if (n >= N * N * FIND_SHARE) return true;
+    }
+  }
+  return false;
+}
+const lostTreasures = () => CONTENT.treasures.filter(t => !foundIds.has(t.id) && !findable(t));
+// 구멍이 다 벌어진 뒤 남은 보물을 더 찾을 수 없게 됐으면 실패 팝업 (방금 '찾았다!'가 떴으면 그걸 본 뒤에)
+function checkStuck(justCheered) {
+  if (!treasureMode() || failShown || !lostTreasures().length) return;
+  failShown = true;
+  clearTimeout(failT);
+  failT = setTimeout(() => {
+    const lost = treasureMode() ? lostTreasures() : [];   // 기다리는 사이에 찾았을 수도 있으므로 다시 확인
+    if (lost.length) showFail(lost); else failShown = false;
+  }, justCheered ? 1800 : 400);
 }
 
 /* 찾았다는 효과: 보물이 빛나며 튀어 오르고, 팝업과 종이 빵빠레, 소리 */
@@ -555,10 +627,18 @@ function cheerHole(h) {
   h.treasures = null;
   cheer(list, h);
 }
+// 구멍이 다 벌어진 순간: 드러난 보물이 있으면 '찾았다!', 남은 보물을 더 찾을 수 없게 됐으면 '실패'
+function holeOpened(h) {
+  if (h.opened) return;
+  h.opened = true;
+  const hit = !!h.treasures;
+  cheerHole(h);
+  checkStuck(hit);
+}
 
 const foundBox = document.getElementById('found');
 let foundT = 0;
-function showFound(list, n, total, all) {
+function setPics(list) {
   const pics = foundBox.querySelector('.f-pics');
   pics.textContent = '';
   for (const t of list.slice(0, 3)) {
@@ -567,18 +647,59 @@ function showFound(list, n, total, all) {
     im.src = (el && el.getAttribute('src')) || t.image || DEFAULT_TREASURE;
     pics.appendChild(im);
   }
+}
+function showFound(list, n, total, all) {
+  setPics(list);
   foundBox.querySelector('.f-title').textContent = all && total > 1 ? '모두 찾았다!' : '찾았다!';
   const names = list.map(t => t.name.trim()).filter(Boolean).join(', ');
   foundBox.querySelector('.f-sub').textContent = [names, total > 1 ? `${n} / ${total}` : ''].filter(Boolean).join(' · ');
+  // 마지막 보물을 찾았으면 구멍을 몇 번 뚫어서 모두 찾았는지 함께 보여 줌
+  const tr = foundBox.querySelector('.f-tries'), every = total > 1 ? '모두 ' : '';
+  tr.textContent = '';
+  if (all && triesToAll === 1) tr.textContent = `한 번에 ${every}찾았어요!`;
+  else if (all && triesToAll > 1) {
+    const b = document.createElement('b');
+    b.textContent = triesToAll;
+    tr.append(b, `번 만에 ${every}찾았어요`);
+  }
+  openPopup(all, false);
+}
+// 더 찾을 수 없는 보물이 생겼을 때: 못 찾은 보물을 흐리게 보여 주고 '다시 도전하기'를 띄움
+function showFail(lost) {
+  const total = CONTENT.treasures.length;
+  const n = CONTENT.treasures.filter(t => foundIds.has(t.id)).length;
+  setPics(lost);
+  foundBox.querySelector('.f-title').textContent = '실패!';
+  const names = lost.map(t => t.name.trim()).filter(Boolean).join(', ');
+  foundBox.querySelector('.f-sub').textContent =
+    [names && `못 찾은 보물: ${names}`, total > 1 ? `${n} / ${total}` : ''].filter(Boolean).join(' · ');
+  foundBox.querySelector('.f-tries').textContent = '구멍이 겹쳐서 더 찾을 수 없어요';
+  openPopup(true, true);
+}
+// final: 보물찾기가 끝난 팝업 ('다시 도전하기'를 누르거나 바깥을 누르거나 Esc 를 누를 때까지 떠 있음)
+function openPopup(final, fail) {
   foundBox.classList.remove('show', 'hide');
-  void foundBox.offsetWidth;   // 팝업이 떠 있는 중에 또 찾으면 튀어나오는 효과를 처음부터 다시
+  foundBox.classList.toggle('final', final);
+  foundBox.classList.toggle('fail', fail);
+  void foundBox.offsetWidth;   // 팝업이 떠 있는 중에 또 뜨면 튀어나오는 효과를 처음부터 다시
   foundBox.classList.add('show');
   clearTimeout(foundT);
-  foundT = setTimeout(() => {
-    foundBox.classList.replace('show', 'hide');
-    foundT = setTimeout(() => foundBox.classList.remove('hide'), 320);
-  }, all ? 3200 : 2200);
+  if (!final) { foundT = setTimeout(hideFound, 2200); return; }
+  // 다른 곳에 입력 중이 아니면 '다시 도전하기'에 초점을 둬서 Enter 로도 누를 수 있게 함
+  const a = document.activeElement;
+  if (!a || a === document.body) retryBtn.focus({ preventScroll: true });
 }
+function hideFound() {
+  clearTimeout(foundT);
+  if (!foundBox.classList.contains('show')) return;
+  if (foundBox.contains(document.activeElement)) document.activeElement.blur();
+  foundBox.classList.replace('show', 'hide');
+  foundT = setTimeout(() => foundBox.classList.remove('hide', 'final', 'fail'), 320);
+}
+const retryBtn = foundBox.querySelector('.f-retry');
+retryBtn.addEventListener('click', () => resetAll());
+// 팝업 바깥을 누르면 닫기만 함 (종이는 찢지 않음)
+foundBox.addEventListener('pointerdown', e => { if (e.target === foundBox) hideFound(); });
 
 /* 종이 빵빠레: 화면 아래 양쪽 모서리에서 색종이 조각이 터져 나오고, 보물 자리에서도 조금 튐.
    조각은 앞뒤로 뒤집히며(세로로 납작해짐) 공기 저항을 크게 받아 하늘거리며 떨어짐 */
@@ -2004,7 +2125,7 @@ function tick(now) {
       h.fi++;
       if (h.fi >= FRAMES.length - 1) { h.fi = FRAMES.length - 1; h.mode = 'done'; zeroJ(h); }
       else { scheduleStep(h, now); boil(h, 1); }
-      if (h.treasures && FRAMES[h.fi].s >= 1) cheerHole(h);   // 구멍이 다 벌어진 순간 '찾았다!'
+      if (FRAMES[h.fi].s >= 1) holeOpened(h);   // 구멍이 다 벌어진 순간 '찾았다!' 또는 '실패'
     } else if (h.mode === 'close') {
       h.fi -= (h.fi > 6 ? 2 : 1);
       if (h.fi < 0) { h.el.remove(); holes.splice(i, 1); }
@@ -2031,6 +2152,18 @@ function baseR() {
   return clamp(Math.min(W, H) * CONFIG.holeScale, lo, hi);
 }
 
+// (x, y)에 새 구멍을 뚫을 때의 반지름: R0 에서 시작해 열린 구멍들과 겹치지 않게 줄임. 이미 뚫린 구멍 안이면 -1
+function holeRoom(x, y, R0) {
+  let R = R0;
+  for (const h of holes) {
+    if (h.mode === 'close') continue;
+    const d = Math.hypot(x - h.cx, y - h.cy);
+    if (d < h.R * 0.95) return -1;
+    R = Math.min(R, (d - 1.45 * h.R) / 0.9, (d - 0.9 * h.R) / 1.45);
+  }
+  return R;
+}
+
 function tryTear(x, y, forcedItem) {
   if (!paper) return;
   // 보물찾기: 이미 열린 구멍으로 보이는 보물을 누르면 찾은 것으로 봄
@@ -2039,20 +2172,15 @@ function tryTear(x, y, forcedItem) {
       if (h.mode === 'close') continue;
       const t = treasureAt(x, y, h);
       if (!t) continue;
-      foundIds.add(t.id);
+      markFound(t);
       if (h.treasures) h.treasures.push(t);   // 아직 열리는 중이면 다 열린 뒤에 함께 보여 줌
       else cheer([t], h);
       return;
     }
   }
   const base = baseR();
-  let R = base * rnd(0.92, 1.08);
-  for (const h of holes) {
-    if (h.mode === 'close') continue;
-    const d = Math.hypot(x - h.cx, y - h.cy);
-    if (d < h.R * 0.95) return;   // 이미 뚫린 구멍 안
-    R = Math.min(R, (d - 1.45 * h.R) / 0.9, (d - 0.9 * h.R) / 1.45);
-  }
+  const R = holeRoom(x, y, base * rnd(0.92, 1.08));
+  if (R < 0) return;   // 이미 뚫린 구멍 안
   const now = performance.now();
   if (R < base * 0.55) {          // 너무 가까우면 '꾹' 눌리기만
     transients.push({ x, y, R: base * 0.7, amt: 1, next: onBeat(now + BEAT) });
@@ -2067,8 +2195,10 @@ function tryTear(x, y, forcedItem) {
 
   // 보물찾기: 이 구멍으로 보물이 드러나면 찾은 것으로 정해 두고, 구멍이 다 벌어질 때 효과를 보여 줌.
   // 그 구멍에는 문구를 넣지 않아서 보물이 가려지지 않게 함 (편집기의 미리보기는 항목을 보려는 것이므로 제외)
+  // 시도 횟수는 새로 뚫은 구멍만 셈 (열린 구멍 속 보물을 누르거나, 너무 가까워 눌리기만 한 것은 세지 않음)
+  if (!forcedItem && treasureMode()) tries++;
   const hits = forcedItem ? [] : treasuresIn(h);
-  for (const t of hits) foundIds.add(t.id);
+  for (const t of hits) markFound(t);
   h.treasures = hits.length ? hits : null;
 
   const item = hits.length ? null : (forcedItem || pickItem());
@@ -2080,7 +2210,7 @@ function tryTear(x, y, forcedItem) {
 
   holes.push(h);
   sfxTear(1);
-  if (h.mode === 'done') cheerHole(h);   // 움직임 줄이기 설정이면 구멍이 바로 열려 있음
+  if (h.mode === 'done') holeOpened(h);   // 움직임 줄이기 설정이면 구멍이 바로 열려 있음
   requestRender();
 }
 
@@ -2089,6 +2219,7 @@ function resetAll() {
   let any = false;
   for (const h of holes) { if (h.mode !== 'close') { h.mode = 'close'; h.next = now; h.treasures = null; any = true; } }
   hideTreasures();  // 다시 붙이면 보물도 다시 숨겨짐
+  hideFound();      // 떠 있는 '찾았다!' 팝업도 닫음
   restartOrder();   // 다시 붙이면 첫 항목(또는 새로 섞은 순서)부터
   if (any) { sfxTear(0.45); kick(); }
 }
@@ -2131,6 +2262,7 @@ window.addEventListener('keydown', e => {
   const t = e.target;
   if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;  // 입력 중에는 단축키 무시
   if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  if (e.key === 'Escape' && foundBox.classList.contains('show')) { hideFound(); return; }
   if (e.shiftKey && isKey(e, 'E')) { e.preventDefault(); toggleEditor(); return; }
   if (isKey(e, 'R')) resetAll();
 });
