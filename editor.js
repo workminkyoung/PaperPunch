@@ -10,6 +10,10 @@
    - '구멍 속 표현'을 '배경 이미지 한 장'으로 바꾸면 항목 카드에서 이미지·구멍 배경색 칸을 숨깁니다.
      값은 지우지 않으므로 '항목마다'로 되돌리면 그대로 다시 쓰입니다.
      이 방식에서는 '배경 이미지 크기'로 배경 이미지를 줄이거나 늘릴 수 있습니다 (100% = 화면 가득).
+   - 보물찾기(배경 이미지 한 장 방식에서만): 배경 이미지 위에 보물을 숨겨 둡니다.
+     '위치 정하기'를 누르면 종이가 옅어지고 배경과 보물이 보이며, 화면의 보물을 끌어서 옮기거나
+     휠로 크기를 바꿀 수 있습니다. 보물을 고른 뒤 빈 곳을 누르면 그 자리로 옮기고, 방향키로 1px(Shift: 10px)씩 옮깁니다.
+     보물 이미지는 긴 변 600px로 줄여서 내보내는 파일 안에 함께 들어갑니다.
    ========================================================= */
 (() => {
 'use strict';
@@ -19,6 +23,8 @@ if (!PT || window.paperEditor) return;
 const MAX_IMG = 800;                          // 내장 이미지의 긴 변 최대 크기(px)
 const MAX_BACKDROP = 2400;                    // 배경 이미지는 화면 전체에 깔리므로 더 크게 보관
 const BS = PT.backdropScaleLimits || [0.2, 2]; // 배경 이미지 크기 범위 (1 = 화면을 가득 채우는 크기)
+const MAX_TREASURE = 600;                     // 보물 이미지의 긴 변 최대 크기(px)
+const TS = PT.treasureSizeLimits || [0.02, 0.4]; // 보물 너비 범위 (배경 이미지 너비 대비)
 const NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 const DRAFT_KEY = 'set:' + PT.setName;
 const CONFIG_KEY = 'config';
@@ -41,6 +47,12 @@ const isData = s => /^data:/i.test(s);
 const kb = s => Math.max(1, Math.round(s.length * 0.75 / 1024));
 const baseName = n => n.replace(/\.[^.]+$/, '');
 const itemOf = id => draft.items.find(x => x.id === id);
+const newTreasure = p => Object.assign(
+  { id: 't' + Math.random().toString(36).slice(2, 10), image: '', name: '', x: 0.5, y: 0.5, size: 0.07 }, p);
+const treasureOf = id => draft.treasures.find(x => x.id === id);
+const clampN = (v, a, b) => Math.min(b, Math.max(a, v));
+const round4 = v => Math.round(v * 10000) / 10000;
+const pct = v => `${Math.round(v * 100)}%`;
 function when(t) {
   const d = new Date(t), now = new Date();
   const hm = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
@@ -125,6 +137,28 @@ style.textContent = `
 #pp-editor .pe-status.err{color:#d93025}
 #pp-editor .pe-actions{display:flex;gap:6px;justify-content:flex-end}
 body.pp-editing .ui{right:400px}
+/* 보물찾기 */
+#pp-editor .pe-item.pe-sel{outline:2px solid #4a6cf7;outline-offset:2px}
+#pp-editor .pe-thumb.pe-tthumb img{object-fit:contain;padding:4px}
+#pp-editor button[aria-pressed="true"]{background:#4a6cf7;border-color:#4a6cf7;color:#fff}
+#pp-editor button[aria-pressed="true"]:hover:not(:disabled){background:#3b5ce6}
+/* 위치 정하기: 종이를 옅게 해서 배경과 보물을 보여 주고, 그 위의 투명한 층에서 보물을 끌어 옮김 */
+body.pp-placing #paper{opacity:.16}
+body.pp-placing .reveal{visibility:hidden}
+#pp-place{position:fixed;inset:0;z-index:5;cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none}
+#pp-place[hidden]{display:none}
+#pp-place .pp-handle{position:absolute;border:2px dashed rgba(255,255,255,.95);border-radius:6px;cursor:grab;touch-action:none;
+  box-shadow:0 0 0 1px rgba(0,0,0,.4),inset 0 0 0 1px rgba(0,0,0,.4)}
+#pp-place .pp-handle.sel{border:2px solid #4a6cf7;box-shadow:0 0 0 1px rgba(255,255,255,.85),0 0 0 5px rgba(74,108,247,.28)}
+#pp-place .pp-handle.drag{cursor:grabbing}
+#pp-place .pp-handle b{position:absolute;left:-11px;top:-11px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;
+  background:#1d1d1f;color:#fff;font:700 11px/22px "Pretendard",-apple-system,sans-serif;text-align:center}
+#pp-place .pp-handle.sel b{background:#4a6cf7}
+#pp-place .pp-bar{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:10px;
+  width:max-content;max-width:calc(100% - 24px);padding:7px 7px 7px 14px;border-radius:999px;cursor:default;
+  background:rgba(29,29,31,.88);color:#fff;font:500 12px/1.4 "Pretendard",-apple-system,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.2)}
+#pp-place .pp-bar button{font:inherit;font-weight:700;color:#1d1d1f;background:#fff;border:0;border-radius:999px;padding:6px 12px;cursor:pointer;flex:none}
+@media (min-width:641px){ body.pp-editing #pp-place .pp-bar{left:calc((100% - 384px) / 2);max-width:calc(100% - 408px)} }
 @media (max-width:640px){
   #pp-editor{top:auto;width:100%;height:62vh;border-left:0;border-top:1px solid rgba(0,0,0,.08);
     border-radius:16px 16px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,.12)}
@@ -208,6 +242,17 @@ panel.innerHTML = `
         <div class="pe-colors">${colorChip('paper', '종이')}${colorChip('bg', '바탕')}${colorChip('ink', '글자')}${colorChip('inkSub', '보조 글자')}</div>
       </div>
     </section>
+    <section class="pe-sec" data-role="treasure-sec">
+      <div class="pe-sec-head"><strong>보물찾기 <span data-role="t-count"></span></strong>
+        <button type="button" data-act="place" aria-pressed="false">위치 정하기</button></div>
+      <div class="pe-hint">배경 이미지 위 정한 자리에 보물을 숨겨 둡니다. 그 자리를 뚫으면 '찾았다!' 팝업과 종이 빵빠레가 나오고,
+        보물을 찾은 구멍에는 항목 문구를 넣지 않습니다. 이미지 파일을 보물 카드에 끌어다 놓으면 그 보물의 이미지가 됩니다.</div>
+      <ol class="pe-items" data-role="treasures"></ol>
+      <div class="pe-add">
+        <button type="button" data-act="add-treasure">+ 기본 보물 (별)</button>
+        <button type="button" data-act="add-treasure-image">+ 이미지로 보물 추가</button>
+      </div>
+    </section>
     <section class="pe-sec">
       <div class="pe-sec-head"><strong>항목 <span data-role="count"></span>개</strong><span class="pe-hint" data-role="items-hint"></span></div>
       <ol class="pe-items" data-role="items"></ol>
@@ -227,7 +272,22 @@ panel.innerHTML = `
   </footer>
   <input type="file" hidden data-role="import-file" accept=".js,.json,application/json,text/javascript">
   <input type="file" hidden data-role="image-file" accept="image/*" multiple>
-  <input type="file" hidden data-role="backdrop-file" accept="image/*">`;
+  <input type="file" hidden data-role="backdrop-file" accept="image/*">
+  <input type="file" hidden data-role="treasure-file" accept="image/*" multiple>`;
+
+const TREASURE_HTML = `
+  <div class="pe-item-head">
+    <div class="pe-thumb pe-tthumb" data-role="thumb"></div>
+    <div class="pe-item-meta"><b data-role="num"></b><span data-role="where"></span></div>
+    <div class="pe-tools">
+      <button type="button" data-act="t-pick">이미지 바꾸기</button>
+      <button type="button" class="pe-icon" data-act="t-remove" aria-label="보물 삭제">✕</button>
+    </div>
+  </div>
+  <label class="pe-field"><span>이름 (찾았을 때 함께 보여 줌)</span><input data-tk="name" autocomplete="off" placeholder="예: 황금 열쇠"></label>
+  <label class="pe-field"><span>크기<output data-role="size-out"></output></span>
+    <input type="range" data-tk="size" min="${TS[0]}" max="${TS[1]}" step="0.005" aria-label="보물 크기">
+  </label>`;
 
 const ITEM_HTML = `
   <div class="pe-item-head">
@@ -268,6 +328,8 @@ const statusEl = $(panel, '[data-role="status"]');
 const importIn = $(panel, '[data-role="import-file"]');
 const imageIn = $(panel, '[data-role="image-file"]');
 const backdropIn = $(panel, '[data-role="backdrop-file"]');
+const treasureIn = $(panel, '[data-role="treasure-file"]');
+const tlist = $(panel, '[data-role="treasures"]');
 const metaIn = name => $(panel, `[name="${name}"]`);
 
 const toggleBtn = document.createElement('button');
@@ -285,6 +347,7 @@ function setStatus(msg, err) {
 
 /* ---------------- 그리기 ---------------- */
 function kindOf(it) {
+  if (shared() && draft.treasures.length) return hasText(it) ? '문구 (보물이 없는 구멍에 나옴)' : '문구 없음 (배경만 보임)';
   if (shared()) return hasText(it) ? '문구 (배경 이미지 위에 겹침)' : '문구 없음 (배경만 보임)';
   if (it.image && hasText(it)) return it.fit === 'contain' ? '이미지 + 문구 (위아래 배치)' : '이미지 + 문구 (겹쳐 배치)';
   if (it.image) return it.fit === 'contain' ? '이미지 (전체 보이기)' : '이미지 (구멍 채우기)';
@@ -358,6 +421,41 @@ function replaceCard(id) {
   if (i >= 0 && old) old.replaceWith(itemCard(draft.items[i], i));
 }
 
+/* 보물 카드 */
+let selT = null;   // 고른 보물 id (위치 정하기에서 빈 곳을 누르거나 방향키를 누르면 이 보물을 옮김)
+const tcardOf = id => Array.prototype.find.call(tlist.children, li => li.dataset.tid === id);
+function syncTreasureCard(li, t, i = Array.prototype.indexOf.call(tlist.children, li)) {
+  $(li, '[data-role="num"]').textContent = `보물 ${i + 1}`;
+  $(li, '[data-role="where"]').textContent = `위치 ${pct(t.x)}, ${pct(t.y)} · ${t.image ? '이미지' : '기본 별'}`;
+  const sz = $(li, '[data-tk="size"]');
+  if (document.activeElement !== sz) sz.value = t.size;
+  $(li, '[data-role="size-out"]').textContent = `배경 이미지 너비의 ${(t.size * 100).toFixed(1)}%`;
+  li.classList.toggle('pe-sel', t.id === selT);
+  syncThumb($(li, '[data-role="thumb"]'), { image: t.image || PT.defaultTreasure, text: '', sub: '' });
+}
+function treasureCard(t, i) {
+  const li = document.createElement('li');
+  li.className = 'pe-item';
+  li.dataset.tid = t.id;
+  li.innerHTML = TREASURE_HTML;
+  $(li, '[data-tk="name"]').value = t.name;
+  syncTreasureCard(li, t, i);
+  return li;
+}
+function renderTreasures() {
+  tlist.textContent = '';
+  draft.treasures.forEach((t, i) => tlist.appendChild(treasureCard(t, i)));
+  const n = draft.treasures.length;
+  $(panel, '[data-role="t-count"]').textContent = n ? `${n}개` : '';
+  syncPlaceBtn();
+}
+function selectTreasure(id, scroll) {
+  selT = id;
+  for (const li of tlist.children) li.classList.toggle('pe-sel', li.dataset.tid === id);
+  const li = scroll && tcardOf(id);
+  if (li) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
 function syncMeta(full) {
   const name = metaIn('name');
   if (full) {
@@ -384,6 +482,9 @@ function syncMeta(full) {
   $(panel, '[data-role="add-image"]').hidden = sh;
   $(panel, '[data-role="items-hint"]').textContent = sh
     ? '이미지 파일을 끌어다 놓으면 배경 이미지가 됩니다' : '이미지 파일을 끌어다 놓아도 됩니다';
+  // 보물찾기는 배경 이미지 한 장 방식에서만 씀 (값은 지우지 않으므로 다시 바꾸면 그대로 쓰임)
+  $(panel, '[data-role="treasure-sec"]').hidden = !sh;
+  if (!sh && placing) stopPlace();
   for (const chip of panel.querySelectorAll('.pe-color')) {
     const k = chip.dataset.k, v = draft.theme[k], inp = $(chip, 'input');
     if (full || document.activeElement !== inp) inp.value = toHex(v, toHex(PT.themeDefaults[k], '#000000'));
@@ -391,7 +492,10 @@ function syncMeta(full) {
     $(chip, 'button').disabled = !v;
   }
 }
-function renderAll() { syncMeta(true); renderItems(); }
+function renderAll() {
+  if (selT && !treasureOf(selT)) selT = null;
+  syncMeta(true); renderItems(); renderTreasures();
+}
 
 /* 동작 설정 칸: full 이면 입력 중인 칸도 실제 적용된 값(범위 안으로 잘린 값)으로 다시 채움 */
 function syncConfig(full) {
@@ -503,14 +607,205 @@ function setFields(id, patch) {
   changed();
 }
 
-function preview(id) {
-  applyNow();
+// 설정 창에 가리지 않는 화면 영역의 가운데
+function visibleCenter() {
+  if (panel.hidden) return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
   const r = panel.getBoundingClientRect();
   const sheet = r.top > 40;                       // 좁은 화면: 아래쪽 시트
-  const x = sheet ? window.innerWidth / 2 : r.left / 2;
-  const y = sheet ? r.top / 2 : window.innerHeight / 2;
-  if (!PT.preview(id, x, y)) setStatus('비어 있는 항목은 미리 볼 수 없습니다.', true);
+  return { x: sheet ? window.innerWidth / 2 : r.left / 2, y: sheet ? r.top / 2 : window.innerHeight / 2 };
 }
+function preview(id) {
+  applyNow();
+  const c = visibleCenter();
+  if (!PT.preview(id, c.x, c.y)) setStatus('비어 있는 항목은 미리 볼 수 없습니다.', true);
+}
+
+/* ---------------- 보물 조작 ---------------- */
+let liveRaf = 0;
+// 끌거나 크기를 바꾸는 동안 화면에 바로 보이도록, 다음 프레임에 한 번만 반영
+function liveApply(t) {
+  const li = t && tcardOf(t.id);
+  if (li) syncTreasureCard(li, t);
+  if (!liveRaf) liveRaf = requestAnimationFrame(() => { liveRaf = 0; applyNow(); });
+  saveSoon();
+}
+// 보물 가운데를 화면 좌표 (cx, cy)로 옮김. 위치는 배경 이미지 기준 비율로 저장
+function placeAt(t, cx, cy) {
+  const r = PT.backdropRect();
+  if (!r.w || !r.h) return;
+  t.x = round4(clampN((cx - r.x) / r.w, 0, 1));
+  t.y = round4(clampN((cy - r.y) / r.h, 0, 1));
+  liveApply(t);
+}
+function setTreasureSize(t, s) {
+  t.size = round4(clampN(s, TS[0], TS[1]));
+  liveApply(t);
+}
+// 새 보물은 설정 창에 가리지 않는 화면 가운데에, 구멍 반지름 정도의 너비로 놓음 (여러 개면 조금씩 비켜 놓음)
+function addTreasure(p) {
+  const r = PT.backdropRect(), c = visibleCenter(), n = draft.treasures.length;
+  const a = n * 2.4, off = n ? Math.min(r.w, r.h) * 0.08 : 0;
+  const t = newTreasure(Object.assign({ size: Math.round(clampN(PT.holeSize() / (r.w || 1), TS[0], TS[1]) * 200) / 200 }, p));
+  draft.treasures.push(t);
+  placeAt(t, c.x + Math.cos(a) * off, c.y + Math.sin(a) * off);
+  selT = t.id;
+  renderTreasures();
+  renderItems();
+  applyNow();
+  const li = tcardOf(t.id);
+  if (li) li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  startPlace();
+  return t;
+}
+function removeTreasure(id) {
+  const t = treasureOf(id);
+  if (!t || !confirm('이 보물을 삭제할까요?')) return;
+  draft.treasures = draft.treasures.filter(x => x !== t);
+  if (selT === id) selT = null;
+  renderTreasures();
+  renderItems();
+  changed();
+  if (!draft.treasures.length) stopPlace();
+}
+let tPickTarget = null;   // 파일 선택 창에서 고른 이미지를 넣을 보물 id (없으면 새 보물)
+async function treasureFiles(files, targetId) {
+  const imgs = Array.from(files).filter(f => /^image\//.test(f.type));
+  if (!imgs.length) { setStatus('이미지 파일만 보물로 쓸 수 있습니다.', true); return; }
+  setStatus(`보물 이미지 ${imgs.length}개를 처리하는 중…`);
+  const srcs = [], failed = [];
+  for (const f of imgs) {
+    try { srcs.push(await fileToSrc(f, MAX_TREASURE)); } catch (_) { failed.push(f.name); }
+  }
+  const count = srcs.length, target = targetId && treasureOf(targetId);
+  if (target && srcs.length) {
+    target.image = srcs.shift();
+    selectTreasure(target.id);
+    liveApply(target);
+  }
+  for (const image of srcs) addTreasure({ image });
+  if (failed.length) setStatus(`읽지 못한 파일: ${failed.join(', ')}`, true);
+  else if (count) setStatus(`보물 이미지 ${count}개를 넣었습니다. 내보내면 이미지도 파일 안에 함께 저장됩니다.`);
+}
+
+/* ---------------- 위치 정하기 ----------------
+   종이를 옅게 해서 배경 이미지와 보물을 보여 주고, 화면 전체를 덮는 투명한 층에서 보물을 끌어 옮깁니다.
+   이 동안에는 종이가 찢어지지 않습니다. 끝내기 버튼, Esc, 설정 창 닫기로 끝냅니다. */
+let placing = false, placeRaf = 0, drag = null;
+const place = document.createElement('div');
+place.id = 'pp-place';
+place.hidden = true;
+place.innerHTML = `<div class="pp-bar"><span>보물을 끌어서 옮기고 휠로 크기를 바꿉니다.
+  보물을 고른 뒤 빈 곳을 누르면 그 자리로 옮깁니다.</span><button type="button" data-act="place-done">끝내기 (Esc)</button></div>`;
+const handles = new Map();   // 보물 id → 테두리 요소
+
+function syncPlaceBtn() {
+  const b = $(panel, '[data-act="place"]');
+  b.setAttribute('aria-pressed', String(placing));
+  b.textContent = placing ? '위치 정하기 끝내기' : '위치 정하기';
+  b.disabled = !placing && !draft.treasures.length;
+}
+// 보물마다 화면에서 차지하는 자리에 테두리를 그림. 위치 정하기 동안 매 프레임 맞춤
+// (배경 이미지 크기·화면 크기·이미지 비율이 바뀌어도 따라가게)
+function syncHandles() {
+  const keep = new Set();
+  draft.treasures.forEach((t, i) => {
+    const b = PT.treasureBox(t);
+    keep.add(t.id);
+    let el = handles.get(t.id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'pp-handle';
+      el.dataset.tid = t.id;
+      el.appendChild(document.createElement('b'));
+      place.insertBefore(el, place.firstChild);
+      handles.set(t.id, el);
+    }
+    const css = `left:${b.x.toFixed(1)}px;top:${b.y.toFixed(1)}px;width:${b.w.toFixed(1)}px;height:${b.h.toFixed(1)}px`;
+    if (el.dataset.css !== css) { el.dataset.css = css; el.style.cssText = css; }
+    const num = String(i + 1);
+    if (el.firstChild.textContent !== num) el.firstChild.textContent = num;
+    el.classList.toggle('sel', t.id === selT);
+    el.title = t.name || `보물 ${num}`;
+  });
+  for (const [id, el] of handles) if (!keep.has(id)) { el.remove(); handles.delete(id); }
+}
+function placeLoop() {
+  if (!placing) { placeRaf = 0; return; }
+  syncHandles();
+  placeRaf = requestAnimationFrame(placeLoop);
+}
+function startPlace() {
+  if (placing || !shared() || !draft.treasures.length) return;
+  placing = true;
+  applyNow();
+  if (!selT || !treasureOf(selT)) selectTreasure(draft.treasures[0].id);
+  place.hidden = false;
+  document.body.classList.add('pp-placing');
+  syncPlaceBtn();
+  if (!placeRaf) placeRaf = requestAnimationFrame(placeLoop);
+}
+function stopPlace() {
+  if (!placing) return;
+  placing = false;
+  drag = null;
+  place.hidden = true;
+  document.body.classList.remove('pp-placing');
+  syncPlaceBtn();
+}
+
+place.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+  if (e.target.closest('.pp-bar')) return;
+  e.preventDefault();
+  const hd = e.target.closest('.pp-handle'), t = hd && treasureOf(hd.dataset.tid);
+  if (t) {
+    selectTreasure(t.id, true);
+    const r = PT.backdropRect();
+    drag = { id: t.id, pid: e.pointerId, dx: e.clientX - (r.x + t.x * r.w), dy: e.clientY - (r.y + t.y * r.h) };
+    hd.setPointerCapture(e.pointerId);
+    hd.classList.add('drag');
+    return;
+  }
+  // 빈 곳: 고른 보물을 그 자리로 옮김
+  const sel = selT && treasureOf(selT);
+  if (!sel) { setStatus('옮길 보물을 먼저 고르세요. 화면의 보물이나 설정 창의 보물 카드를 누르면 됩니다.', true); return; }
+  placeAt(sel, e.clientX, e.clientY);
+});
+place.addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const t = treasureOf(drag.id);
+  if (t) placeAt(t, e.clientX - drag.dx, e.clientY - drag.dy);
+});
+function endDrag(e) {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const el = handles.get(drag.id);
+  if (el) el.classList.remove('drag');
+  drag = null;
+}
+place.addEventListener('pointerup', endDrag);
+place.addEventListener('pointercancel', endDrag);
+// 휠: 휠을 굴린 자리의 보물(없으면 고른 보물) 크기를 바꿈
+place.addEventListener('wheel', e => {
+  const hd = e.target.closest('.pp-handle'), t = treasureOf(hd ? hd.dataset.tid : selT);
+  if (!t) return;
+  e.preventDefault();
+  if (hd) selectTreasure(t.id, true);
+  setTreasureSize(t, t.size * (e.deltaY < 0 ? 1.06 : 1 / 1.06));
+}, { passive: false });
+place.addEventListener('click', e => { if (e.target.closest('[data-act="place-done"]')) stopPlace(); });
+// Esc는 설정 창을 닫기 전에 위치 정하기부터 끝냄. 방향키로 고른 보물을 1px(Shift: 10px)씩 옮김
+window.addEventListener('keydown', e => {
+  if (!placing) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); stopPlace(); return; }
+  const tg = e.target;
+  if (tg && (tg.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName))) return;
+  const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  const t = d && selT && treasureOf(selT);
+  if (!t) return;
+  e.preventDefault();
+  const r = PT.backdropRect(), step = e.shiftKey ? 10 : 1;
+  placeAt(t, r.x + t.x * r.w + d[0] * step, r.y + t.y * r.h + d[1] * step);
+}, true);
 
 /* ---------------- 이미지 파일 ---------------- */
 function readDataURL(file) {
@@ -607,6 +902,13 @@ function cleanContent() {
   const theme = {};
   for (const k of ['paper', 'bg', 'ink', 'inkSub', 'text']) if (draft.theme[k]) theme[k] = draft.theme[k];
   if (Object.keys(theme).length) out.theme = theme;
+  if (draft.treasures.length) out.treasures = draft.treasures.map(t => {
+    const o = {};
+    if (t.name) o.name = t.name;
+    if (t.image) o.image = t.image;   // 비워 두면 기본 별
+    o.x = round4(t.x); o.y = round4(t.y); o.size = round4(t.size);
+    return o;
+  });
   out.items = draft.items.filter(hasContent).map(it => {
     const o = {};
     if (it.text) o.text = it.text;
@@ -706,7 +1008,16 @@ async function revert() {
 
 /* ---------------- 이벤트 ---------------- */
 panel.addEventListener('input', e => {
-  const t = e.target, li = t.closest('.pe-item');
+  const t = e.target, tli = t.closest('[data-tid]');
+  if (tli) {   // 보물 카드
+    const tr = treasureOf(tli.dataset.tid), k = t.dataset.tk;
+    if (!tr || !k) return;
+    if (k === 'size') { setTreasureSize(tr, Number(t.value)); return; }
+    tr[k] = t.value;
+    changed();
+    return;
+  }
+  const li = t.closest('.pe-item');
   if (li) {
     const it = itemOf(li.dataset.id), k = t.dataset.k;
     if (!it || !k) return;
@@ -731,9 +1042,14 @@ panel.addEventListener('input', e => {
 panel.addEventListener('click', e => {
   const b = e.target.closest('[data-act]');
   if (!b || !panel.contains(b)) return;
-  const li = b.closest('.pe-item'), id = li && li.dataset.id;
+  const li = b.closest('.pe-item'), id = li && li.dataset.id, tid = li && li.dataset.tid;
   switch (b.dataset.act) {
     case 'close': close(); toggleBtn.focus(); break;
+    case 'place': if (placing) stopPlace(); else startPlace(); break;
+    case 'add-treasure': addTreasure({}); setStatus('기본 보물(별)을 넣었습니다. 화면에서 끌어서 숨길 자리로 옮기세요.'); break;
+    case 'add-treasure-image': tPickTarget = null; treasureIn.click(); break;
+    case 't-pick': tPickTarget = tid; treasureIn.click(); break;
+    case 't-remove': removeTreasure(tid); break;
     case 'add-text': addItems([newItem()], true); break;
     case 'add-image': pickTarget = null; imageIn.click(); break;
     case 'pick': pickTarget = id; imageIn.click(); break;
@@ -781,6 +1097,20 @@ backdropIn.addEventListener('change', () => {
   backdropIn.value = '';
   if (files.length) fileToBackdrop(files);
 });
+treasureIn.addEventListener('change', () => {
+  const files = Array.from(treasureIn.files), target = tPickTarget;
+  treasureIn.value = ''; tPickTarget = null;
+  if (files.length) treasureFiles(files, target);
+});
+// 보물 카드를 누르면 그 보물을 고름 (위치 정하기에서 빈 곳을 누르거나 방향키로 옮길 대상)
+tlist.addEventListener('pointerdown', e => {
+  const li = e.target.closest('[data-tid]');
+  if (li && !e.target.closest('[data-act="t-remove"]')) selectTreasure(li.dataset.tid);
+});
+tlist.addEventListener('focusin', e => {
+  const li = e.target.closest('[data-tid]');
+  if (li) selectTreasure(li.dataset.tid);
+});
 importIn.addEventListener('change', () => {
   const f = importIn.files[0];
   importIn.value = '';
@@ -788,7 +1118,7 @@ importIn.addEventListener('change', () => {
 });
 
 /* 이미지 파일 끌어다 놓기: 항목 카드 위 → 그 항목의 이미지, 그 밖 → 새 항목
-   (배경 이미지 한 장 방식에서는 어디에 놓든 배경 이미지가 됨) */
+   (배경 이미지 한 장 방식에서는 보물 카드 위 → 그 보물의 이미지, 그 밖 → 배경 이미지) */
 const hasFiles = e => !!e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
 let overCard = null;
 function markOver(li) {
@@ -801,7 +1131,8 @@ window.addEventListener('dragover', e => {
   if (!hasFiles(e)) return;
   e.preventDefault();
   e.dataTransfer.dropEffect = 'copy';
-  markOver(e.target instanceof Element && !panel.hidden && !shared() ? e.target.closest('.pe-item') : null);
+  markOver(e.target instanceof Element && !panel.hidden
+    ? e.target.closest(shared() ? '.pe-item[data-tid]' : '.pe-item[data-id]') : null);
 });
 window.addEventListener('dragleave', e => { if (!e.relatedTarget) markOver(null); });
 window.addEventListener('drop', e => {
@@ -810,7 +1141,8 @@ window.addEventListener('drop', e => {
   const li = overCard;
   markOver(null);
   open();
-  if (shared()) fileToBackdrop(e.dataTransfer.files);
+  if (shared() && li && li.dataset.tid) treasureFiles(e.dataTransfer.files, li.dataset.tid);
+  else if (shared()) fileToBackdrop(e.dataTransfer.files);
   else filesToItems(e.dataTransfer.files, li ? li.dataset.id : null);
 });
 
@@ -822,6 +1154,7 @@ function open() {
   toggleBtn.setAttribute('aria-expanded', 'true');
 }
 function close() {
+  stopPlace();
   applyNow();
   panel.hidden = true;
   document.body.classList.remove('pp-editing');
@@ -831,6 +1164,7 @@ function toggle() { if (panel.hidden) open(); else close(); }
 
 /* ---------------- 시작 ---------------- */
 document.head.appendChild(style);
+document.body.appendChild(place);
 document.body.appendChild(panel);
 const ui = document.querySelector('.ui');
 if (ui) ui.prepend(toggleBtn);
