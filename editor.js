@@ -9,6 +9,7 @@
      추가한 이미지 파일은 크기를 줄여서(긴 변 800px, 배경 이미지는 2400px) 내보내는 파일 안에 함께 들어갑니다.
    - '구멍 속 표현'을 '배경 이미지 한 장'으로 바꾸면 항목 카드에서 이미지·구멍 배경색 칸을 숨깁니다.
      값은 지우지 않으므로 '항목마다'로 되돌리면 그대로 다시 쓰입니다.
+     이 방식에서는 '배경 이미지 크기'로 배경 이미지를 줄이거나 늘릴 수 있습니다 (100% = 화면 가득).
    ========================================================= */
 (() => {
 'use strict';
@@ -17,6 +18,7 @@ if (!PT || window.paperEditor) return;
 
 const MAX_IMG = 800;                          // 내장 이미지의 긴 변 최대 크기(px)
 const MAX_BACKDROP = 2400;                    // 배경 이미지는 화면 전체에 깔리므로 더 크게 보관
+const BS = PT.backdropScaleLimits || [0.2, 2]; // 배경 이미지 크기 범위 (1 = 화면을 가득 채우는 크기)
 const NAME_RE = /^[\p{L}\p{N}_-]{1,64}$/u;
 const DRAFT_KEY = 'set:' + PT.setName;
 const CONFIG_KEY = 'config';
@@ -184,8 +186,17 @@ panel.innerHTML = `
           <button type="button" data-act="pick-backdrop">파일 선택</button>
           <button type="button" class="pe-icon" data-act="clear-backdrop" aria-label="배경 이미지 제거">✕</button>
         </div>
-        <div class="pe-hint">종이 뒤에 화면을 가득 채우도록 깔리고, 뚫은 자리마다 그 위치의 배경이 보입니다.
+        <div class="pe-hint">종이 뒤 화면 가운데에 깔리고, 뚫은 자리마다 그 위치의 배경이 보입니다.
           구멍 속 문구는 이미지 위에 흰 글자로 겹쳐지며, 항목의 이미지와 구멍 배경색은 쓰지 않습니다.</div>
+      </div>
+      <div class="pe-field" data-role="backdrop-scale-field"><span>배경 이미지 크기<output data-role="backdrop-scale-out"></output></span>
+        <input type="range" name="backdropScale" min="${BS[0]}" max="${BS[1]}" step="0.01" aria-label="배경 이미지 크기">
+        <div class="pe-row">
+          <button type="button" data-act="fill-backdrop">화면 가득 (100%)</button>
+          <button type="button" data-act="fit-backdrop">이미지 전체 보이기</button>
+        </div>
+        <div class="pe-hint">100%는 화면을 가득 채우는 크기입니다. 줄이면 이미지가 더 넓게 보이고,
+          화면에서 남는 가장자리에는 '바탕' 색이 보입니다. 늘리면 화면 가운데를 중심으로 확대됩니다.</div>
       </div>
       <label class="pe-field"><span>글자 표현</span>
         <select name="text">
@@ -364,6 +375,11 @@ function syncMeta(full) {
   metaIn('backdrop').placeholder = isData(draft.backdrop)
     ? `파일에 내장된 이미지 (${kb(draft.backdrop)} KB)` : 'images/background.jpg 또는 URL';
   $(panel, '[data-act="clear-backdrop"]').disabled = !draft.backdrop;
+  const bsIn = metaIn('backdropScale'), bs = draft.backdropScale;
+  if (full || document.activeElement !== bsIn) bsIn.value = bs;
+  $(panel, '[data-role="backdrop-scale-field"]').hidden = !sh;
+  $(panel, '[data-role="backdrop-scale-out"]').textContent = bs === 1 ? '100% (화면 가득)' : `${Math.round(bs * 100)}%`;
+  $(panel, '[data-act="fill-backdrop"]').disabled = bs === 1;
   syncThumb($(panel, '[data-role="backdrop-thumb"]'), { image: draft.backdrop, text: '', sub: '' });
   $(panel, '[data-role="add-image"]').hidden = sh;
   $(panel, '[data-role="items-hint"]').textContent = sh
@@ -567,12 +583,27 @@ async function fileToBackdrop(files) {
   catch (_) { setStatus(`읽지 못한 파일: ${f.name}`, true); return; }
   setStatus('배경 이미지를 넣었습니다. 내보내면 이미지도 파일 안에 함께 저장됩니다.');
 }
+// 배경 이미지 크기는 끄는 동안 바로 보이도록, 다른 칸처럼 잠깐 기다렸다 반영하지 않고 즉시 반영
+function setBackdropScale(k) {
+  draft.backdropScale = Math.min(BS[1], Math.max(BS[0], Math.round(k * 100) / 100)) || 1;
+  syncMeta();
+  applyNow();
+  saveSoon();
+}
+function fitBackdrop() {
+  const fit = PT.backdropFit && PT.backdropFit();
+  if (!fit) { setStatus('배경 이미지를 아직 불러오지 못해서 크기를 맞출 수 없습니다.', true); return; }
+  setBackdropScale(Math.floor(fit * 100) / 100);   // 내림해야 이미지 전체가 확실히 들어옴
+  setStatus(`지금 화면에서 이미지 전체가 보이는 크기(${Math.round(draft.backdropScale * 100)}%)로 맞췄습니다. ` +
+            '화면 비율이 다른 기기에서는 보이는 범위가 달라집니다.');
+}
 
 /* ---------------- 내보내기 / 불러오기 / 되돌리기 ---------------- */
 function cleanContent() {
   const out = { title: draft.title, subtitle: draft.subtitle, order: draft.order };
   if (draft.reveal === 'backdrop') out.reveal = 'backdrop';
   if (draft.backdrop) out.backdrop = draft.backdrop;
+  if (draft.backdrop && draft.backdropScale !== 1) out.backdropScale = draft.backdropScale;
   const theme = {};
   for (const k of ['paper', 'bg', 'ink', 'inkSub', 'text']) if (draft.theme[k]) theme[k] = draft.theme[k];
   if (Object.keys(theme).length) out.theme = theme;
@@ -689,6 +720,7 @@ panel.addEventListener('input', e => {
   if (t.name === 'title' || t.name === 'subtitle' || t.name === 'order') draft[t.name] = t.value;
   else if (t.name === 'reveal') { draft.reveal = t.value; renderItems(); }   // 항목 카드의 이미지·배경색 칸을 숨기거나 다시 보임
   else if (t.name === 'backdrop') draft.backdrop = t.value.trim();
+  else if (t.name === 'backdropScale') { setBackdropScale(Number(t.value)); return; }
   else if (t.name === 'text') draft.theme.text = t.value;
   else if (t.type === 'color' && t.closest('.pe-color')) draft.theme[t.closest('.pe-color').dataset.k] = t.value;
   else return;
@@ -709,6 +741,8 @@ panel.addEventListener('click', e => {
     case 'clear-bg': setFields(id, { bg: '' }); break;
     case 'pick-backdrop': backdropIn.click(); break;
     case 'clear-backdrop': setBackdrop(''); break;
+    case 'fill-backdrop': setBackdropScale(1); setStatus('배경 이미지를 화면을 가득 채우는 크기(100%)로 되돌렸습니다.'); break;
+    case 'fit-backdrop': fitBackdrop(); break;
     case 'reset-color': draft.theme[b.closest('.pe-color').dataset.k] = ''; syncMeta(); changed(); break;
     case 'reset-config': resetConfig(); break;
     case 'up': move(id, -1); break;
