@@ -20,9 +20,14 @@
   }
   #stage{position:fixed;inset:0;will-change:transform}
   #under{position:absolute;inset:0;background-color:var(--under-bg);overflow:hidden}
-  /* 배경 이미지 한 장 방식(reveal: 'backdrop'): 종이 뒤 전체에 깔려서, 뚫은 자리마다 그 부분이 보임 */
-  #backdrop{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;
+  /* 배경 이미지 한 장 방식(reveal: 'backdrop'): 종이 뒤 가운데에 깔려서, 뚫은 자리마다 그 부분이 보임.
+     크기(--bd-k) 1은 화면을 가득 채우는 크기(cover). 이미지 비율(--bd-ar)을 알면 그 비율을 유지한 채 줄이고 늘림 */
+  #backdropBox{position:absolute;inset:0;overflow:hidden;pointer-events:none;container-type:size}
+  #backdrop{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);max-width:none;object-fit:cover;
+    width:calc(100cqw * var(--bd-k,1));height:calc(100cqh * var(--bd-k,1));pointer-events:none;
     -webkit-user-select:none;user-select:none}
+  #backdrop[data-ar]{width:calc(max(100cqw, 100cqh * var(--bd-ar)) * var(--bd-k,1));
+    height:calc(max(100cqh, 100cqw / var(--bd-ar)) * var(--bd-k,1))}
   /* 바탕 표면의 요철과 조명: 구멍 속 콘텐츠(문구·이미지) 위에 겹쳐서 같은 재질로 보이게 */
   #under .under-fx{position:absolute;inset:0;pointer-events:none}
   #underTooth{mix-blend-mode:overlay;opacity:.1;background-repeat:repeat}
@@ -79,7 +84,7 @@
 <body>
 <div id="stage">
   <div id="under" data-text="deboss">
-    <img id="backdrop" alt="" draggable="false" decoding="async" hidden>
+    <div id="backdropBox"><img id="backdrop" alt="" draggable="false" decoding="async" hidden></div>
     <div class="under-fx" id="underTooth"></div>
     <div class="under-fx" id="underLight"></div>
   </div>
@@ -193,9 +198,15 @@ function mulberry32(a) {
    content/<세트>.js 파일이 window.PAPER_CONTENT 에 값을 넣어 두면 시작할 때 읽어 옵니다.
    항목 형식: { text, sub, image, alt, fit: 'cover'|'contain', bg }
    구멍 속 표현(reveal): 'item'     구멍마다 항목의 이미지·배경색
-                         'backdrop' 종이 뒤에 배경 이미지(backdrop) 한 장을 깔고, 구멍마다 항목의 문구만 겹침 */
+                         'backdrop' 종이 뒤에 배경 이미지(backdrop) 한 장을 깔고, 구멍마다 항목의 문구만 겹침
+                                    배경 이미지 크기(backdropScale): 1 = 화면을 가득 채우는 크기 */
 const ORDERS = ['sequence', 'shuffle', 'random'];
 const REVEALS = ['item', 'backdrop'];
+const BACKDROP_SCALE = [0.2, 2];   // 배경 이미지 크기의 허용 범위 (1 = 화면을 가득 채우는 크기)
+function backdropScaleOf(v) {
+  const n = typeof v === 'number' ? v : typeof v === 'string' ? parseFloat(v) : NaN;
+  return Number.isFinite(n) && n > 0 ? clamp(n, BACKDROP_SCALE[0], BACKDROP_SCALE[1]) : 1;
+}
 const TEXT_STYLES = ['deboss', 'print'];   // 음각 | 인쇄
 const THEME_VARS = { paper: '--paper', bg: '--under-bg', ink: '--ink', inkSub: '--ink-sub' };
 const THEME_DEFAULTS = (() => {
@@ -235,6 +246,7 @@ function normalizeContent(raw, keepEmpty) {
     order: ORDERS.includes(c.order) ? c.order : 'sequence',
     reveal: REVEALS.includes(c.reveal) ? c.reveal : 'item',
     backdrop: str(c.backdrop).trim(),
+    backdropScale: backdropScaleOf(c.backdropScale),
     theme: {
       paper: cssColor(t.paper), bg: cssColor(t.bg), ink: cssColor(t.ink), inkSub: cssColor(t.inkSub),
       text: TEXT_STYLES.includes(t.text) ? t.text : '',
@@ -314,13 +326,40 @@ function backdropShown() {
   const r = IMAGES.get(CONTENT.backdrop);
   return !(r && r.state === 'error');
 }
-const revealKey = it => JSON.stringify(it) + '|' + textStyle() + '|' + CONTENT.reveal + (backdropShown() ? '+' : '-');
+// 배경 이미지가 놓인 자리 (#under 기준). CSS의 #backdrop 크기 계산과 같은 식:
+// 크기 1은 화면을 가득 채우는 크기이고, 화면 가운데를 기준으로 줄이고 늘림
+function backdropRect() {
+  const k = CONTENT.backdropScale, ar = Number(backdropEl.dataset.ar) || 0;
+  const w = (ar ? Math.max(W, H * ar) : W) * k, h = (ar ? Math.max(H, W / ar) : H) * k;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+// 구멍 가운데(문구가 놓이는 자리)가 배경 이미지 위에 있는지.
+// 이미지를 줄이면 남는 가장자리에는 바탕색만 보이므로, 그 자리의 문구는 바탕색 위의 글자 표현으로 둠
+function overBackdrop(h) {
+  if (!backdropShown()) return false;
+  const r = backdropRect();
+  return h.cx >= r.x && h.cx <= r.x + r.w && h.cy >= r.y && h.cy <= r.y + r.h;
+}
+const revealKey = (it, h) => JSON.stringify(it) + '|' + textStyle() + '|' + CONTENT.reveal + (overBackdrop(h) ? '+' : '-');
 
 function syncBackdrop() {
   const on = backdropShown();
-  if (on && backdropEl.getAttribute('src') !== CONTENT.backdrop) backdropEl.src = CONTENT.backdrop;
+  if (on && backdropEl.getAttribute('src') !== CONTENT.backdrop) {
+    delete backdropEl.dataset.ar;   // 새 이미지의 비율은 다 불러온 뒤에 정함
+    backdropEl.src = CONTENT.backdrop;
+  }
+  backdropEl.style.setProperty('--bd-k', CONTENT.backdropScale);
   backdropEl.hidden = !on;
 }
+// 이미지 비율을 알게 되면 그 비율대로 깔고, 가장자리에 걸친 구멍의 글자 표현을 다시 정함
+backdropEl.addEventListener('load', () => {
+  const iw = backdropEl.naturalWidth, ih = backdropEl.naturalHeight;
+  if (iw && ih) {
+    backdropEl.dataset.ar = (iw / ih).toFixed(5);
+    backdropEl.style.setProperty('--bd-ar', backdropEl.dataset.ar);
+  } else delete backdropEl.dataset.ar;   // 크기 정보가 없는 SVG 등은 화면 비율 그대로 채움
+  refreshReveals();
+});
 // 배경 이미지를 불러오지 못하면 바탕색으로 돌아가고, 구멍 속 문구도 바탕색 위의 글자 표현으로 바꿈
 backdropEl.addEventListener('error', () => {
   const src = backdropEl.getAttribute('src') || '';
@@ -415,7 +454,7 @@ function createReveal(item, h) {
     fs = clamp(h.inr * 0.27, 13, 36);
   };
 
-  if (shared && hasText && backdropShown()) overImage();
+  if (shared && hasText && overBackdrop(h)) overImage();
   if (useImg) {
     const img = document.createElement('img');
     img.alt = item.alt; img.draggable = false; img.decoding = 'async';
@@ -460,7 +499,7 @@ function refreshReveals() {
     if (h.mode === 'close' || !h.itemId) continue;
     const it = CONTENT.items.find(x => x.id === h.itemId);
     if (!it) continue;
-    const key = revealKey(it);
+    const key = revealKey(it, h);
     if (key === h.itemKey) continue;
     const n = createReveal(it, h);
     h.el.replaceWith(n); h.el = n; h.itemKey = key;
@@ -1731,7 +1770,7 @@ function tryTear(x, y, forcedItem) {
   under.insertBefore(el, underFx);
   h.el = el;
   h.itemId = item ? item.id : null;
-  h.itemKey = item ? revealKey(item) : '';
+  h.itemKey = item ? revealKey(item, h) : '';
 
   holes.push(h);
   sfxTear(1);
@@ -1789,7 +1828,8 @@ window.addEventListener('keydown', e => {
 });
 
 let rzT = 0;
-window.addEventListener('resize', () => { clearTimeout(rzT); rzT = setTimeout(() => { buildPaper(); render(); }, 80); });
+// 화면 비율이 바뀌면 배경 이미지가 덮는 범위도 바뀌므로, 구멍 속 글자 표현도 다시 맞춤
+window.addEventListener('resize', () => { clearTimeout(rzT); rzT = setTimeout(() => { buildPaper(); render(); refreshReveals(); }, 80); });
 
 /* ---------------- 사운드 (Web Audio로 합성) ---------------- */
 let AC = null, NOISE = null;
@@ -1896,6 +1936,12 @@ window.paperTear = {
   get setName() { return setName; },
   get source() { return setSource; },
   themeDefaults: THEME_DEFAULTS,
+  backdropScaleLimits: BACKDROP_SCALE,
+  // 지금 화면에서 배경 이미지 전체가 들어오는 크기 (화면을 가득 채우는 크기 = 1). 이미지 비율을 아직 모르면 null
+  backdropFit: () => {
+    const ar = Number(backdropEl.dataset.ar) || 0;
+    return ar && W && H ? Math.min(W / ar, H) / Math.max(W / ar, H) : null;
+  },
   normalize: normalizeContent,
   apply: applyContent,
   preview: previewItem,

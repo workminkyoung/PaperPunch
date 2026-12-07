@@ -20,6 +20,9 @@
                        이미지 위에 흰 글자로 겹쳐짐. 항목의 image·fit·bg 는 쓰지 않음
    backdrop reveal 이 'backdrop' 일 때 깔리는 배경 이미지 (경로, URL, 또는 data URL)
             예시: content/backdrop.js (paper-punch.html?set=backdrop)
+   backdropScale  배경 이미지 크기. 1 은 화면을 가득 채우는 크기 (기본값, 0.2~2)
+                  1 보다 작으면 이미지가 더 넓게 보이고 남는 가장자리에는 bg 색이 보임.
+                  1 보다 크면 화면 가운데를 중심으로 확대됨
 
    order  'sequence' 순서대로 (기본값)
           'shuffle'  섞어서, 한 바퀴를 다 돌 때까지 중복 없음
